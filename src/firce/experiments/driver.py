@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
+import resource
 import subprocess
 
 from typing import TYPE_CHECKING, Any
@@ -23,6 +25,8 @@ if TYPE_CHECKING:
 
     from firce.experiments.presets import DatasetPreset
     from firce.runtime.sim_types import SimulationRuntime
+
+logger = logging.getLogger(__name__)
 
 BC_RULE = 'combined'
 BC_TARGET = 0.05
@@ -138,6 +142,10 @@ def run_experiment(
     """
     if held_out is not None:
         preset = dataclasses.replace(preset, held_out=tuple(held_out))
+    if preset.protected_root is not None:
+        protected = preset.protected_root(preset).resolve()
+        if out_root.resolve().is_relative_to(protected):
+            raise ValueError(f'out_root {out_root} is inside the protected data root {protected}')
     run_dir = out_root / preset.name / make_run_id()
     run_dir.mkdir(parents=True, exist_ok=True)
 
@@ -147,12 +155,16 @@ def run_experiment(
 
         llm_backend = create_local_llm_backend(llm_backend_type, model_name_or_path=llm_model_path)
 
-    data = pd.read_csv(preset.resolved_path)
+    data = preset.loader(preset) if preset.loader is not None else pd.read_csv(preset.resolved_path)
     per_seed: dict[int, list[dict[str, Any]]] = {}
     scores: dict[int, pd.DataFrame] = {}
     val_strategies: dict[int, str] = {}
     for seed in seeds:
-        split = split_device_time_blocks(data, preset, seed)
+        split = (
+            preset.splitter(data, preset, seed)
+            if preset.splitter is not None
+            else split_device_time_blocks(data, preset, seed)
+        )
         val_strategies[seed] = split.val_strategy
         seed_dir = run_dir / f'seed_{seed}'
         runtime = build_runtime(split.train, preset, seed_dir / 'work', seed, model_variant, ce_type, use_mlp)
@@ -180,6 +192,8 @@ def run_experiment(
                 llm_backend=llm_backend,
             )
 
+    peak_rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    logger.info('peak RSS %d kB', peak_rss_kb)
     config = {
         'preset': preset.name,
         'data_path': str(preset.resolved_path),
@@ -195,6 +209,9 @@ def run_experiment(
         'llm_model_path': llm_model_path,
         'git_sha': _git_sha(),
         'val_strategy': {str(seed): strategy for seed, strategy in val_strategies.items()},
+        'peak_rss_kb': peak_rss_kb,
     }
+    if preset.describe is not None:
+        config.update(preset.describe(data))
     write_results(run_dir, config, per_seed, scores)
     return run_dir

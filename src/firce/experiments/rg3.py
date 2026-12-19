@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 
@@ -13,10 +14,12 @@ import pandas as pd
 
 from firce.classes import DEFAULT_HELD_OUT, KNOWN_CLASSES, canonicalize_label
 from firce.experiments.rg3_manifest import load_device_map, load_manifest
+from firce.experiments.split import SplitResult
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from firce.experiments.presets import DatasetPreset
     from firce.experiments.rg3_manifest import DeviceMap, RG3Manifest, SessionEntry
 
 RG3_TIMESTAMP_FORMAT = '%Y-%m-%d %H:%M:%S.%f'
@@ -191,3 +194,34 @@ def load_rg3(manifest: RG3Manifest | None = None, devices: DeviceMap | None = No
         provisional_tags=manifest.provisional_tags,
     )
     return RG3Load(frames=frames, report=report)
+
+
+def load_rg3_preset(preset: DatasetPreset) -> RG3Load:
+    """Load RG3 from the manifest the preset's path names."""
+    return load_rg3(load_manifest(preset.resolved_path))
+
+
+def rg3_data_root(preset: DatasetPreset) -> Path:
+    """Data root named by the preset's manifest."""
+    return load_manifest(preset.resolved_path).data_root
+
+
+def split_rg3_sessions(data: RG3Load, preset: DatasetPreset, seed: int) -> SplitResult:
+    """Manifest split: train -> train, calibration -> val, known_eval + heldout_eval -> stream; the seed is unused."""
+    stream = [data.frames[k] for k in ('known_eval', 'heldout_eval') if len(data.frames[k])]
+    return SplitResult(
+        train=data.frames['train'],
+        val=data.frames['calibration'],
+        stream=pd.concat(stream, ignore_index=True) if stream else data.frames['known_eval'],
+        val_strategy='session',
+    )
+
+
+def describe_rg3(data: RG3Load) -> dict[str, object]:
+    """Config fields recording provisional sessions and the loader report."""
+    return {
+        'provisional': bool(data.report.provisional_tags),
+        'provisional_sessions': list(data.report.provisional_tags),
+        'loader_report': dataclasses.asdict(data.report),
+        'loader_report_lines': data.format_report(),
+    }
