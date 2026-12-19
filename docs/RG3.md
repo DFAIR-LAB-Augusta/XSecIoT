@@ -85,9 +85,9 @@ The run logs `peak RSS <n> kB` on stderr at the end (the same value is `peak_rss
 
 **False-alert matching modes.** Every rule and target is evaluated in three `fa_mode` values, each written as its own row:
 
-- `pooled`: the flag rate over all calibration rows matches the target.
-- `class_balanced`: the unweighted mean of the per-class flag rates matches the target.
-- `per_class`: the worst per-class flag rate matches the target. This is the headline mode (`BC_FA_MODE` in the driver).
+- `pooled`: the flag rate over all calibration rows never exceeds the target.
+- `class_balanced`: the unweighted mean of the per-class flag rates is at most the target.
+- `per_class`: the worst per-class flag rate is at most the target. This is the headline mode (`BC_FA_MODE` in the driver).
 
 The class-aware modes pick one shared tau/alpha, not one per class. Only classes with at least ceil(1/target) calibration rows constrain it, so at a target of 0.01 a class needs 100 rows. The classes below that floor are excluded; `fa_excluded_classes` lists them on each row, and `config.json` `fa_excluded_classes` lists them per seed and target for the headline rule in `per_class` mode. When no class reaches the floor, the row falls back to the pooled threshold. `val_fa_by_class` and `stream_known_fa_by_class` give the per-class false-alert rates for checking the match.
 
@@ -105,4 +105,4 @@ The class-aware modes pick one shared tau/alpha, not one per class. Only classes
 - `detected_by_class` maps each class to `sessions` and `detected` counts (GT sessions only).
 - `median_delay_s`, `median_delay_flows` and `stable_fa_rate` are the delay and stable-window false-alert metrics.
 
-**Loader report.** For each known-eval and held-out session the report adds `gt_attempts` (held-out GT attempts per session tag) and `unmatched_gt` (per tag and device, attempts whose device has no flow in that session, usually a device-name mismatch). They appear as `held-out GT attempts in <tag>` and `unmatched GT in <tag>` lines in the report text.
+**Loader report.** For each session tag with held-out GT attempts the report adds `gt_attempts` (held-out GT attempts per session tag) and `unmatched_gt` (per tag and device, attempts whose device has no flow in that session, usually a device-name mismatch). They appear as `held-out GT attempts in <tag>` and `unmatched GT in <tag>` lines in the report text.
