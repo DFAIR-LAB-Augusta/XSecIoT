@@ -13,7 +13,13 @@ from typing import Any, Dict
 
 import numpy as np
 
-from firce.novelty.decision_rules import NOVELTY_RULES, apply_novelty_rule, max_softmax_confidence
+from firce.novelty.decision_rules import (
+    NOVELTY_RULES,
+    apply_novelty_rule,
+    margin_confidence,
+    max_softmax_confidence,
+    normalized_entropy,
+)
 
 DEFAULT_FA_TARGETS = (0.01, 0.05, 0.10)
 
@@ -50,6 +56,13 @@ def _select_combined(confidence: np.ndarray, max_p: np.ndarray, target_fa: float
     return float(sorted_c[lo]), float(sorted_p[lo])
 
 
+def _with_achieved(
+    rule: str, probas_val: np.ndarray, all_class_p_values_val: Dict[Any, np.ndarray], tau: float, alpha: float
+) -> Dict[str, float]:
+    flags = apply_novelty_rule(rule, probas_val, all_class_p_values_val, tau, alpha)
+    return {'tau': tau, 'alpha': alpha, 'achieved_fa': float(np.mean(flags))}
+
+
 def select_thresholds(
     rule: str, probas_val: np.ndarray, all_class_p_values_val: Dict[Any, np.ndarray], target_fa: float
 ) -> Dict[str, float]:
@@ -64,7 +77,7 @@ def select_thresholds(
 
     Returns:
         {'tau', 'alpha', 'achieved_fa'}; the unused threshold of a single-signal rule is
-        inert (alpha 0.0 for confidence, tau 1.0 for conformal). achieved_fa is the flag
+        inert (alpha 0.0 for confidence, margin and entropy, tau 1.0 for conformal). achieved_fa is the flag
         rate of apply_novelty_rule on the validation data and never exceeds target_fa.
 
     Raises:
@@ -77,6 +90,13 @@ def select_thresholds(
     if probas_val.shape[0] == 0 or not all_class_p_values_val:
         raise ValueError('Validation data is empty')
 
+    if rule == 'margin':
+        tau, alpha = _quantile_threshold(margin_confidence(probas_val), target_fa), 0.0
+        return _with_achieved(rule, probas_val, all_class_p_values_val, tau, alpha)
+    if rule == 'entropy':
+        # Entropy flags high values; negating turns the upper tail into the lower tail _quantile_threshold takes.
+        tau, alpha = -_quantile_threshold(-normalized_entropy(probas_val), target_fa), 0.0
+        return _with_achieved(rule, probas_val, all_class_p_values_val, tau, alpha)
     confidence = max_softmax_confidence(probas_val)
     max_p = np.max(np.stack(list(all_class_p_values_val.values()), axis=1), axis=1)
     if rule == 'confidence':
@@ -85,5 +105,4 @@ def select_thresholds(
         tau, alpha = 1.0, _quantile_threshold(max_p, target_fa)
     else:
         tau, alpha = _select_combined(confidence, max_p, target_fa)
-    flags = apply_novelty_rule(rule, probas_val, all_class_p_values_val, tau, alpha)
-    return {'tau': tau, 'alpha': alpha, 'achieved_fa': float(np.mean(flags))}
+    return _with_achieved(rule, probas_val, all_class_p_values_val, tau, alpha)

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pandas as pd
 
-from firce.novelty.decision_rules import NOVELTY_RULES, apply_novelty_rule
+from firce.novelty.decision_rules import NOVELTY_RULES, apply_novelty_rule, margin_confidence, normalized_entropy
 from firce.novelty.evaluation import evaluate_closed_world, evaluate_detection_delay, evaluate_open_world_novelty
 from firce.novelty.thresholds import DEFAULT_FA_TARGETS, select_thresholds
 
@@ -43,7 +43,8 @@ def novelty_scores(rule: str, split: ScoredSplit) -> np.ndarray:
     Continuous novelty score (higher = more novel) for AUROC/AUPRC.
 
     1 - max_softmax for `confidence`, 1 - max p-value for `conformal` and
-    1 - max(max_softmax, max p-value) for `combined`.
+    1 - max(max_softmax, max p-value) for `combined`, 1 - margin for `margin` and
+    normalised entropy for `entropy`.
     """
     max_softmax = np.max(split.probas, axis=1)
     if rule == 'confidence':
@@ -52,6 +53,10 @@ def novelty_scores(rule: str, split: ScoredSplit) -> np.ndarray:
         return 1.0 - _max_p(split)
     if rule == 'combined':
         return 1.0 - np.maximum(max_softmax, _max_p(split))
+    if rule == 'margin':
+        return 1.0 - margin_confidence(split.probas)
+    if rule == 'entropy':
+        return normalized_entropy(split.probas)
     raise ValueError(f'Unknown novelty rule {rule!r}; expected one of {NOVELTY_RULES}')
 
 

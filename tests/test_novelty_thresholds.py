@@ -110,3 +110,19 @@ def test_combined_shared_quantile_select_thresholds_monotone(known_class_splits)
     for smaller, larger in zip(selected, selected[1:]):
         assert smaller['tau'] <= larger['tau']
         assert smaller['alpha'] <= larger['alpha']
+
+
+@pytest.mark.parametrize(['rule'], [['margin'], ['entropy']])
+@pytest.mark.parametrize(['target'], [[target] for target in DEFAULT_FA_TARGETS])
+def test_margin_entropy_thresholds_inert_alpha_and_ties(rule, target):
+    rng = np.random.default_rng(7)
+    probas = np.round(rng.dirichlet(np.full(N_CLASSES, 0.4), size=N_ROWS), 1)
+    probas = probas / probas.sum(axis=1, keepdims=True).clip(min=1e-9)
+    probas[::3] = [0.5, 0.5, 0.0]
+    probas[1::3] = [1.0, 0.0, 0.0]
+    p_values = {c: rng.uniform(size=N_ROWS) for c in range(N_CLASSES)}
+    selected = select_thresholds(rule, probas, p_values, target)
+    assert selected['alpha'] == 0.0
+    assert selected['achieved_fa'] <= target
+    flags = apply_novelty_rule(rule, probas, p_values, selected['tau'], selected['alpha'])
+    assert float(np.mean(flags)) == selected['achieved_fa']

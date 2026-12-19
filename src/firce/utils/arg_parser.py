@@ -159,7 +159,7 @@ def parse_sim_args() -> argparse.Namespace:
         type=str,
         choices=NOVELTY_RULES,
         default='combined',
-        help='Unknown-detection rule: confidence-only, conformal-only, or combined',
+        help='Unknown-detection rule: confidence-only, conformal-only, combined, margin-only or entropy-only',
     )
     p.add_argument(
         '--noveltySelectiveMode',

@@ -90,7 +90,7 @@ def test_d3_driver_writes_results_layout(run_dir):
         for name in ('metrics.json', 'scores.parquet', 'study_b.json', 'study_c.jsonl'):
             assert (path / f'seed_{seed}' / name).is_file()
     summary = pd.read_csv(path / 'summary.csv')
-    assert len(summary) == len(NOVELTY_RULES) * len(DEFAULT_FA_TARGETS) == 9
+    assert len(summary) == len(NOVELTY_RULES) * len(DEFAULT_FA_TARGETS) == 15
     assert set(summary['n_seeds']) == {2}
 
 
