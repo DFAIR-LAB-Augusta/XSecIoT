@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import re
 import subprocess
 import sys
 
@@ -131,4 +132,5 @@ def test_cli_warns_and_prints_report(tmp_path, rg3_setup):
     assert result.returncode == 0, result.stderr[-3000:]
     assert 'provisional' in result.stderr.lower()
     assert 'absent classes:' in result.stderr
+    assert re.search(r'peak RSS \d+ kB', result.stderr)
     assert (tmp_path / 'out' / 'rg3').is_dir()

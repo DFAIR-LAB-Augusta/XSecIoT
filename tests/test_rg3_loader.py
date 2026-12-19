@@ -93,15 +93,29 @@ def test_counts_absent_pending_and_empty_splits(tmp_path, rg3_tree):
     assert len(result.frames['known_eval']) == 0
 
 
-def test_unlisted_session_never_opened(tmp_path, rg3_tree):
+def test_unlisted_session_never_opened(tmp_path, rg3_tree, monkeypatch):
     tree = rg3_tree(tmp_path, [{'tag': 'tr'}])
     stray = tree.root / 'sessions' / 'stray-session'
     stray.mkdir()
-    stray.chmod(0)
-    try:
+    (stray / 'x_flow.csv').write_text('a\n1\n')
+    opened = []
+    real_read_csv = pd.read_csv
+
+    def spy(path, *args, **kwargs):
+        opened.append(str(path))
+        return real_read_csv(path, *args, **kwargs)
+
+    monkeypatch.setattr(pd, 'read_csv', spy)
+    _load(tree)
+    assert opened
+    assert not any(str(stray) in p for p in opened)
+
+
+def test_summary_missing_hash_rejected(tmp_path, rg3_tree):
+    tree = rg3_tree(tmp_path, [{'tag': 'tr'}])
+    tree.summary_json('20261205T000000Z-tr').write_text(json.dumps({'inputs': {}}))
+    with pytest.raises(RG3LoadError, match=r'20261205T000000Z-tr.*inputs\.flow_csv\.sha256'):
         _load(tree)
-    finally:
-        stray.chmod(0o755)
 
 
 def test_nothing_written_under_data_root(tmp_path, rg3_tree):

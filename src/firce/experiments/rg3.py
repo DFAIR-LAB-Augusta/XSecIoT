@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from firce.classes import DEFAULT_HELD_OUT, KNOWN_CLASSES, canonicalize_label
+from firce.experiments.presets import RG3_TIMESTAMP_FORMAT
 from firce.experiments.rg3_manifest import load_device_map, load_manifest
 from firce.experiments.split import SplitResult
 
@@ -22,7 +23,6 @@ if TYPE_CHECKING:
     from firce.experiments.presets import DatasetPreset
     from firce.experiments.rg3_manifest import DeviceMap, RG3Manifest, SessionEntry
 
-RG3_TIMESTAMP_FORMAT = '%Y-%m-%d %H:%M:%S.%f'
 LOADED_SPLITS = ('train', 'calibration', 'known_eval', 'heldout_eval')
 KEY_COLUMNS = ('src_ip', 'src_port', 'dst_ip', 'dst_port', 'protocol', 'timestamp')
 LABEL_COLUMNS = ('flow_row', *KEY_COLUMNS, 'proposed_label', 'attempt_key')
@@ -100,7 +100,7 @@ def _quarantine_class(attempt_key: str, tag: str) -> str:
 
 
 def _map_labels(proposed: pd.Series, attempt_key: pd.Series, tag: str) -> tuple[pd.Series, pd.Series]:
-    """Return the canonical label per row (None where dropped) and a Series of original labels for drops."""
+    """Return the canonical label per row (None where dropped) and the full proposed-label series."""
     quarantine = proposed.str.startswith('quarantine:')
     resolved = proposed.copy()
     keys = attempt_key[quarantine]
@@ -138,7 +138,10 @@ def _read_session(data_root: Path, entry: SessionEntry, devices: DeviceMap) -> t
         raise RG3LoadError(f'{tag}: expected exactly one *_flow.csv in {flows_dir}, found {len(csvs)}')
     recorded = json.loads((flows_dir / 'sha256.json').read_text())['csv']
     summary = json.loads((review_dir / 'summary.json').read_text())
-    reviewed = summary['inputs']['flow_csv']['sha256']
+    try:
+        reviewed = summary['inputs']['flow_csv']['sha256']
+    except (KeyError, TypeError):
+        raise RG3LoadError(f'{tag}: {review_dir.name}/summary.json lacks inputs.flow_csv.sha256') from None
     if reviewed != recorded:
         raise RG3LoadError(f'{tag}: review labels flow CSV {reviewed}, session holds {recorded}')
 

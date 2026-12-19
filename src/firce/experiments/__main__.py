@@ -61,6 +61,7 @@ def main(argv: list[str] | None = None) -> None:
         )
     for line in config.get('loader_report_lines', []):
         print(line, file=sys.stderr)
+    print(f'peak RSS {config["peak_rss_kb"]} kB', file=sys.stderr)
     print(run_dir)
 
 
