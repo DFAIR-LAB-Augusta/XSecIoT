@@ -125,6 +125,11 @@ def test_d3_driver_config_records_arguments(run_dir):
     assert set(config['val_strategy'].values()) <= {'block', 'stratified'}
 
 
+def test_d3_driver_config_records_first_flow_change_point_source(run_dir):
+    config = json.loads((_run(run_dir) / 'config.json').read_text())
+    assert config['change_point_source'] == 'first_flow'
+
+
 def test_d3_driver_study_outputs(run_dir):
     path = _run(run_dir)
     study_b = json.loads((path / 'seed_0' / 'study_b.json').read_text())

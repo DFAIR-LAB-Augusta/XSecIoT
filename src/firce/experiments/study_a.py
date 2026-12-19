@@ -229,6 +229,7 @@ def _delay_metrics(stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[di
         )
         if session['session_type'] == 'attack':
             n_attack += 1
+            # Attack sessions with no flow at or after the change point; they can never be detected.
             n_without_flows += int(not (stream.timestamp[index] >= session['change_point']).any())
             counts = (
                 by_class.setdefault(session['label'], {'sessions': 0, 'detected': 0}) if 'label' in session else None

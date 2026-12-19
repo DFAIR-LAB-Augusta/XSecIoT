@@ -15,6 +15,7 @@ from firce.experiments.study_a import (
     build_sessions,
     evaluate_seed,
     make_run_id,
+    novelty_scores,
     summarize,
     write_results,
 )
@@ -615,3 +616,17 @@ def test_study_a_sessions_without_gt_are_unchanged():
     ]
     assert all('label' not in s for s in sessions)
     assert _delay_metrics(stream, np.zeros(7, dtype=bool), sessions)['detected_by_class'] == {}
+
+
+@pytest.mark.parametrize('rule', ['margin', 'entropy'])
+def test_novelty_scores_flat_softmax_is_more_novel_than_peaked(rule):
+    probas = np.array([[0.98, 0.01, 0.01], [0.40, 0.35, 0.25]])
+    split = ScoredSplit(
+        probas=probas,
+        p_values={},
+        y_true=np.array(['a', 'a']),
+        device=np.array(['d1', 'd1']),
+        timestamp=np.array([0.0, 1.0]),
+    )
+    scores = novelty_scores(rule, split)
+    assert scores[1] > scores[0]
