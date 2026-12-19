@@ -1,0 +1,44 @@
+# RG3 session manifest. Only sessions listed here are loaded; nothing is globbed.
+schema = 1
+data_root = "datasets/RG3"
+
+# known-train-03 uses the -r2 review and lacks SSDP_Reflection.
+[[session]]
+tag = "known-train-03"
+split = "train"
+passive = "20261204T213023Z-baseline-LRW63xbJ"
+review = "20261205T174840Z-known-train-03-r2"
+
+[[session]]
+tag = "known-train-04"
+split = "train"
+passive = "20261205T180705Z-extended-1CUeu1PP"
+review = "20261206T205103Z-known-train-04"
+
+# known-train-05 is a provisional calibration set until known-calib-01 (about 23:50 UTC 2026-12-19).
+[[session]]
+tag = "known-train-05"
+split = "calibration"
+provisional = true
+passive = "20261206T205526Z-extended-fhfZ3Ig0"
+review = "20261208T191841Z-known-train-05"
+
+[[session]]
+tag = "heldout-eval-01"
+split = "heldout_eval"
+passive = "20261208T192429Z-extended-46J7X6De"
+review = "20261210T150944Z-heldout-eval-01"
+
+# known-eval-01 awaits its review.
+[[session]]
+tag = "known-eval-01"
+split = "pending"
+passive = "20261210T151856Z-extended-VSTyO1QT"
+
+[excluded]
+names = [
+  "20261203T015556Z-short-zxbfXTc8",
+  "known-train-01",
+  "known-train-02",
+  "*-smoke-*",
+]

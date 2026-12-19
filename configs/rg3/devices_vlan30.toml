@@ -1,0 +1,84 @@
+# VLAN 30 (192.168.30.0/24) IP-to-device list for RG3 flows.
+# Names are CAPEX names; home_lab_name follows home_lab_docs/docs/devices/README.md.
+schema = 1
+fallback = "other"
+
+[attacker]
+name = "hp-lap"
+ips = ["192.168.30.139"]
+
+[[device]]
+capex = "nestCam"
+home_lab_name = "Nest-Cam-indoor"
+ip = "192.168.30.110"
+
+[[device]]
+capex = "galaxyA71"
+home_lab_name = "Galaxy-A71-5G"
+ip = "192.168.30.117"
+
+[[device]]
+capex = "amazonAlexa"
+home_lab_name = "Amazon-Echo-Dot"
+ip = "192.168.30.142"
+
+[[device]]
+capex = "RingDoorbell"
+home_lab_name = "RingDoorbell-b1"
+ip = "192.168.30.151"
+
+[[device]]
+capex = "phillipsHub"
+home_lab_name = "Philips-Hue-Hub"
+ip = "192.168.30.153"
+
+[[device]]
+capex = "roborockVacc"
+home_lab_name = "Roborock-K2-Vacuum"
+ip = "192.168.30.181"
+
+[[device]]
+capex = "okpVacc"
+home_lab_name = "OKP-K2-Vacuum"
+ip = "192.168.30.188"
+
+[[device]]
+capex = "niteBirdBulb2"
+home_lab_name = "NiteBird-Bulb-2"
+ip = "192.168.30.199"
+
+[[device]]
+capex = "googleNestMini"
+home_lab_name = "Google-Nest-Mini"
+ip = "192.168.30.203"
+
+[[device]]
+capex = "niteBirdBulb1"
+home_lab_name = "NiteBird-Bulb-1"
+ip = "192.168.30.214"
+
+[[device]]
+capex = "kasaSmartPlug"
+home_lab_name = "HS105 (Kasa Smart Plug)"
+ip = "192.168.30.216"
+
+[[device]]
+capex = "longPlus-Cam"
+home_lab_name = "LongPlus-Baby-Monitor"
+ip = "192.168.30.220"
+
+[[infrastructure]]
+id = "gateway"
+ip = "192.168.30.1"
+
+[[infrastructure]]
+id = "iot-ap"
+ip = "192.168.30.2"
+
+[[infrastructure]]
+id = "broadcast"
+ip = "192.168.30.255"
+
+[[infrastructure]]
+id = "decoy"
+ip = "192.168.30.250"
