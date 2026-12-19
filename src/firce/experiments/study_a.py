@@ -22,7 +22,7 @@ import pandas as pd
 
 from firce.novelty.decision_rules import NOVELTY_RULES, apply_novelty_rule, margin_confidence, normalized_entropy
 from firce.novelty.evaluation import evaluate_closed_world, evaluate_detection_delay, evaluate_open_world_novelty
-from firce.novelty.thresholds import DEFAULT_FA_TARGETS, select_thresholds
+from firce.novelty.thresholds import DEFAULT_FA_TARGETS, FA_MODES, select_thresholds
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from firce.experiments.scoring import ScoredSplit
 
 DEFAULT_LOOKBACK_S = 1800
-_KEY_COLUMNS = ('rule', 'target_fa')
+_KEY_COLUMNS = ('rule', 'target_fa', 'fa_mode')
 
 
 def _max_p(split: ScoredSplit) -> np.ndarray:
@@ -110,6 +110,10 @@ def build_sessions(
     return sessions
 
 
+def _rates_by_class(flags: np.ndarray, y_true: np.ndarray) -> dict[str, float]:
+    return {str(c): float(np.mean(flags[y_true == c])) for c in np.unique(y_true)}
+
+
 def _median(values: list[float]) -> float | None:
     return float(np.median(values)) if values else None
 
@@ -152,7 +156,7 @@ def evaluate_seed(
     lookback_s: float = DEFAULT_LOOKBACK_S,
 ) -> list[dict[str, Any]]:
     """
-    Evaluate every rule at every false-alert target for one seed.
+    Evaluate every rule at every false-alert target and matching mode for one seed.
 
     Args:
         val: Known-class validation split used to select thresholds.
@@ -164,7 +168,8 @@ def evaluate_seed(
         lookback_s: Session lookback window in seconds.
 
     Returns:
-        One row per rule in NOVELTY_RULES and target in fa_targets, with the threshold,
+        One row per rule in NOVELTY_RULES, target in fa_targets and mode in FA_MODES, with the threshold,
+        per-class val and stream known-class false-alert rates, the classes excluded from the matching,
         stream known-class false-alert rate, open-world, closed-world and session delay
         metrics. Novelty scores for AUROC/AUPRC are 1 - max_softmax (confidence),
         1 - max p-value (conformal) and 1 - max(max_softmax, max p-value) (combined).
@@ -181,30 +186,36 @@ def evaluate_seed(
     for rule in NOVELTY_RULES:
         scores = novelty_scores(rule, stream)
         for target in fa_targets:
-            chosen = select_thresholds(rule, val.probas, val.p_values, target)
-            flags = apply_novelty_rule(rule, stream.probas, stream.p_values, chosen['tau'], chosen['alpha'])
-            open_world = evaluate_open_world_novelty(unknown, flags, scores)
-            rows.append({
-                'rule': rule,
-                'target_fa': target,
-                'tau': chosen['tau'],
-                'alpha': chosen['alpha'],
-                'val_fa': chosen['achieved_fa'],
-                'stream_known_fa': float(np.mean(flags[known])),
-                'unknown_precision': open_world['precision'],
-                'unknown_recall': open_world['recall'],
-                'unknown_f1': open_world['f1'],
-                'auroc': open_world['auroc'],
-                'auprc': open_world['auprc'],
-                'alert_burden': open_world['alert_burden'],
-                'closed_macro_f1': closed['macro_f1'],
-                **_delay_metrics(stream, flags, sessions),
-            })
+            for fa_mode in FA_MODES:
+                chosen = select_thresholds(rule, val.probas, val.p_values, target, fa_mode, val.y_true)
+                flags = apply_novelty_rule(rule, stream.probas, stream.p_values, chosen['tau'], chosen['alpha'])
+                val_flags = apply_novelty_rule(rule, val.probas, val.p_values, chosen['tau'], chosen['alpha'])
+                open_world = evaluate_open_world_novelty(unknown, flags, scores)
+                rows.append({
+                    'rule': rule,
+                    'target_fa': target,
+                    'fa_mode': fa_mode,
+                    'tau': chosen['tau'],
+                    'alpha': chosen['alpha'],
+                    'val_fa': chosen['achieved_fa'],
+                    'val_fa_by_class': _rates_by_class(val_flags, val.y_true),
+                    'stream_known_fa': float(np.mean(flags[known])),
+                    'stream_known_fa_by_class': _rates_by_class(flags[known], stream.y_true[known]),
+                    'fa_excluded_classes': chosen.get('excluded_classes', []),
+                    'unknown_precision': open_world['precision'],
+                    'unknown_recall': open_world['recall'],
+                    'unknown_f1': open_world['f1'],
+                    'auroc': open_world['auroc'],
+                    'auprc': open_world['auprc'],
+                    'alert_burden': open_world['alert_burden'],
+                    'closed_macro_f1': closed['macro_f1'],
+                    **_delay_metrics(stream, flags, sessions),
+                })
     return rows
 
 
 def build_scores_frame(stream: ScoredSplit, rows: Sequence[dict[str, Any]]) -> pd.DataFrame:
-    """Per-flow stream rows with a `flag_<rule>_<target>` column for each row of `evaluate_seed`."""
+    """Per-flow stream rows with a `flag_<rule>_<target>_<fa_mode>` column for each row of `evaluate_seed`."""
     frame = pd.DataFrame({
         'device': stream.device,
         'timestamp': stream.timestamp,
@@ -214,14 +225,18 @@ def build_scores_frame(stream: ScoredSplit, rows: Sequence[dict[str, Any]]) -> p
     })
     for row in rows:
         flags = apply_novelty_rule(row['rule'], stream.probas, stream.p_values, row['tau'], row['alpha'])
-        frame[f'flag_{row["rule"]}_{row["target_fa"]}'] = flags
+        frame[f'flag_{row["rule"]}_{row["target_fa"]}_{row["fa_mode"]}'] = flags
     return frame
 
 
 def summarize(per_seed: dict[int, list[dict[str, Any]]]) -> pd.DataFrame:
-    """One row per rule x target with `<metric>_mean`, `<metric>_std`, `<metric>_n` (non-null seeds) and `n_seeds`."""
+    """One row per rule x target x fa_mode with `<metric>_mean`, `<metric>_std`, `<metric>_n` (non-null seeds) and `n_seeds`."""
     table = pd.DataFrame([row for rows in per_seed.values() for row in rows])
-    metrics = [c for c in table.columns if c not in _KEY_COLUMNS]
+    metrics = [
+        c
+        for c in table.columns
+        if c not in _KEY_COLUMNS and not table[c].map(lambda v: isinstance(v, (dict, list))).any()
+    ]
     table[metrics] = table[metrics].apply(pd.to_numeric)
     grouped = table.groupby(list(_KEY_COLUMNS), sort=False)[metrics].agg(['mean', 'std'])
     grouped.columns = [f'{metric}_{stat}' for metric, stat in grouped.columns]

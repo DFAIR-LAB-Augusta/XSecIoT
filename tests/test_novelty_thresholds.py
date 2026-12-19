@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from firce.novelty.decision_rules import NOVELTY_RULES, apply_novelty_rule
-from firce.novelty.thresholds import DEFAULT_FA_TARGETS, _select_combined, select_thresholds
+from firce.novelty.thresholds import DEFAULT_FA_TARGETS, FA_MODES, _select_combined, select_thresholds
 
 N_ROWS = 6000
 N_CLASSES = 3
@@ -126,3 +126,81 @@ def test_margin_entropy_thresholds_inert_alpha_and_ties(rule, target):
     assert selected['achieved_fa'] <= target
     flags = apply_novelty_rule(rule, probas, p_values, selected['tau'], selected['alpha'])
     assert float(np.mean(flags)) == selected['achieved_fa']
+
+
+def _class_labeled_sample(seed, class_sizes, tied):
+    """Validation rows whose class mix is skewed; `tied` rounds signals so ranks collide heavily."""
+    rng = np.random.default_rng(seed)
+    y_val = np.concatenate([np.full(n, name) for name, n in class_sizes.items()])
+    n = y_val.shape[0]
+    shift = np.array([list(class_sizes).index(name) for name in y_val]) * 0.8
+    probas = rng.dirichlet(np.full(N_CLASSES, 0.4), size=n) ** (1.0 + shift[:, None])
+    probas = probas / probas.sum(axis=1, keepdims=True)
+    p_values = {c: rng.uniform(size=n) ** (1.0 + shift) for c in range(N_CLASSES)}
+    if tied:
+        probas = np.round(probas, 1)
+        probas = probas / probas.sum(axis=1, keepdims=True).clip(min=1e-9)
+        probas[::2] = [1.0, 0.0, 0.0]
+        p_values = {c: np.round(v, 1) for c, v in p_values.items()}
+    return probas, p_values, y_val
+
+
+def _objective(mode, flags, y_val, target):
+    """Achieved objective recomputed from flags alone, over the classes that clear the row floor."""
+    floor = int(np.ceil(1.0 / target - 1e-9))
+    rates = [float(np.mean(flags[y_val == c])) for c in np.unique(y_val) if np.sum(y_val == c) >= floor]
+    if mode == 'pooled':
+        return float(np.mean(flags))
+    return max(rates) if mode == 'per_class' else float(np.mean(rates))
+
+
+@pytest.mark.parametrize(['rule'], [[rule] for rule in NOVELTY_RULES])
+@pytest.mark.parametrize(['mode'], [[mode] for mode in FA_MODES])
+@pytest.mark.parametrize(['target'], [[target] for target in DEFAULT_FA_TARGETS])
+@pytest.mark.parametrize(['tied'], [[False], [True]])
+def test_fa_mode_objective_never_exceeds_target(rule, mode, target, tied):
+    probas, p_values, y_val = _class_labeled_sample(5, {'a': 3000, 'b': 800, 'c': 150, 'd': 40}, tied)
+    selected = select_thresholds(rule, probas, p_values, target, mode, y_val)
+    flags = apply_novelty_rule(rule, probas, p_values, selected['tau'], selected['alpha'])
+    assert _objective(mode, flags, y_val, target) <= target
+    assert selected['achieved_fa'] == float(np.mean(flags))
+
+
+@pytest.mark.parametrize(['rule'], [[rule] for rule in NOVELTY_RULES])
+def test_fa_mode_pooled_with_labels_matches_default(rule):
+    probas, p_values, y_val = _class_labeled_sample(5, {'a': 3000, 'b': 800}, False)
+    assert select_thresholds(rule, probas, p_values, 0.05, 'pooled', y_val) == select_thresholds(
+        rule, probas, p_values, 0.05
+    )
+
+
+@pytest.mark.parametrize(['mode'], [['class_balanced'], ['per_class']])
+def test_fa_mode_row_floor_excludes_small_classes(mode):
+    probas, p_values, y_val = _class_labeled_sample(9, {'a': 2000, 'b': 20, 'c': 19}, False)
+    selected = select_thresholds('confidence', probas, p_values, 0.05, mode, y_val)
+    assert selected['excluded_classes'] == ['c']
+    assert 'fallback' not in selected
+
+
+def test_fa_mode_floor_depends_on_target():
+    probas, p_values, y_val = _class_labeled_sample(9, {'a': 2000, 'b': 99, 'c': 100}, False)
+    assert select_thresholds('confidence', probas, p_values, 0.01, 'per_class', y_val)['excluded_classes'] == ['b']
+    assert select_thresholds('confidence', probas, p_values, 0.05, 'per_class', y_val)['excluded_classes'] == []
+
+
+def test_fa_mode_falls_back_to_pooled_when_no_class_constrains():
+    probas, p_values, y_val = _class_labeled_sample(9, {'a': 30, 'b': 30}, False)
+    selected = select_thresholds('confidence', probas, p_values, 0.01, 'per_class', y_val)
+    pooled = select_thresholds('confidence', probas, p_values, 0.01)
+    assert selected['fallback'] == 'pooled'
+    assert selected['excluded_classes'] == ['a', 'b']
+    assert (selected['tau'], selected['alpha']) == (pooled['tau'], pooled['alpha'])
+
+
+def test_fa_mode_rejects_missing_labels_and_unknown_mode(known_class_splits):
+    (probas_val, p_val), _ = known_class_splits
+    for mode in ('class_balanced', 'per_class'):
+        with pytest.raises(ValueError, match='y_val'):
+            select_thresholds('confidence', probas_val, p_val, 0.05, mode)
+    with pytest.raises(ValueError, match='bogus'):
+        select_thresholds('confidence', probas_val, p_val, 0.05, 'bogus')

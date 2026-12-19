@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from firce.novelty.decision_rules import NOVELTY_RULES
-from firce.novelty.thresholds import DEFAULT_FA_TARGETS
+from firce.novelty.thresholds import DEFAULT_FA_TARGETS, FA_MODES
 
 LABELS = ['Benign', 'TCPAttack', 'UDPAttack', 'HTTPAttack']
 FEATURES = ['flow_duration', 'tot_fwd_pkts', 'tot_bwd_pkts', 'totlen_fwd_pkts', 'totlen_bwd_pkts', 'flow_pkts_s']
@@ -90,7 +90,7 @@ def test_d3_driver_writes_results_layout(run_dir):
         for name in ('metrics.json', 'scores.parquet', 'study_b.json', 'study_c.jsonl'):
             assert (path / f'seed_{seed}' / name).is_file()
     summary = pd.read_csv(path / 'summary.csv')
-    assert len(summary) == len(NOVELTY_RULES) * len(DEFAULT_FA_TARGETS) == 15
+    assert len(summary) == len(NOVELTY_RULES) * len(DEFAULT_FA_TARGETS) * len(FA_MODES) == 45
     assert set(summary['n_seeds']) == {2}
 
 
@@ -98,6 +98,8 @@ def test_d3_driver_config_records_arguments(run_dir):
     config = json.loads((_run(run_dir) / 'config.json').read_text())
     assert config['seeds'] == [0, 1]
     assert config['model_variant'] == 'dt'
+    assert config['fa_modes'] == list(FA_MODES)
+    assert set(config['fa_excluded_classes']) == {'0', '1'}
     assert config['study_b'] is True
     assert config['study_c'] is True
     assert config['study_b_samples'] == 3

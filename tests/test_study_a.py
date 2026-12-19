@@ -17,7 +17,7 @@ from firce.experiments.study_a import (
     write_results,
 )
 from firce.novelty.decision_rules import NOVELTY_RULES
-from firce.novelty.thresholds import DEFAULT_FA_TARGETS
+from firce.novelty.thresholds import DEFAULT_FA_TARGETS, FA_MODES
 
 KNOWN = ['benign', 'dos']
 HELD_OUT = ['scan']
@@ -51,10 +51,54 @@ def fixture_rows():
 
 def test_study_a_one_row_per_rule_and_target(fixture_rows):
     _, _, rows = fixture_rows
-    assert [(r['rule'], r['target_fa']) for r in rows] == [(r, t) for r in NOVELTY_RULES for t in DEFAULT_FA_TARGETS]
+    assert [(r['rule'], r['target_fa'], r['fa_mode']) for r in rows] == [
+        (r, t, m) for r in NOVELTY_RULES for t in DEFAULT_FA_TARGETS for m in FA_MODES
+    ]
     for row in rows:
         assert abs(row['stream_known_fa'] - row['target_fa']) <= 0.03
         assert row['val_fa'] <= row['target_fa']
+        assert set(row['val_fa_by_class']) == set(KNOWN)
+        assert set(row['stream_known_fa_by_class']) == set(KNOWN)
+        assert row['fa_excluded_classes'] == []
+
+
+# Captured from base commit 68f6047 (before fa_mode existed) on the fixture above; compared to 1e-5.
+PRE_CHANGE_ROWS = {
+    ('confidence', 0.01): [0.603859, 0.0, 0.01, 0.0095, 0.733645, 0.523333, 0.873752, 0.033968],
+    ('confidence', 0.05): [0.620038, 0.0, 0.05, 0.052833, 0.346392, 0.56, 0.873752, 0.076984],
+    ('confidence', 0.1): [0.639779, 0.0, 0.1, 0.111, 0.215548, 0.61, 0.873752, 0.134762],
+    ('conformal', 0.01): [1.0, 0.102763, 0.01, 0.0135, 0.276786, 0.103333, 0.954662, 0.017778],
+    ('conformal', 0.05): [1.0, 0.231566, 0.05, 0.055, 0.366603, 0.636667, 0.954662, 0.082698],
+    ('conformal', 0.1): [1.0, 0.320339, 0.1, 0.1015, 0.330033, 1.0, 0.954662, 0.144286],
+    ('combined', 0.01): [0.640369, 0.321429, 0.01, 0.008333, 0.785408, 0.61, 0.933128, 0.036984],
+    ('combined', 0.05): [0.690985, 0.474859, 0.05, 0.051333, 0.413333, 0.723333, 0.933128, 0.083333],
+    ('combined', 0.1): [0.728056, 0.565842, 0.1, 0.102833, 0.28588, 0.823333, 0.933128, 0.137143],
+    ('margin', 0.01): [0.207717, 0.0, 0.01, 0.0095, 0.733645, 0.523333, 0.873752, 0.033968],
+    ('margin', 0.05): [0.240075, 0.0, 0.05, 0.052833, 0.346392, 0.56, 0.873752, 0.076984],
+    ('margin', 0.1): [0.279558, 0.0, 0.1, 0.111, 0.215548, 0.61, 0.873752, 0.134762],
+    ('entropy', 0.01): [0.968649, 0.0, 0.01, 0.0095, 0.733645, 0.523333, 0.873752, 0.033968],
+    ('entropy', 0.05): [0.958015, 0.0, 0.05, 0.052833, 0.346392, 0.56, 0.873752, 0.076984],
+    ('entropy', 0.1): [0.942866, 0.0, 0.1, 0.111, 0.215548, 0.61, 0.873752, 0.134762],
+}
+PINNED_METRICS = [
+    'tau',
+    'alpha',
+    'val_fa',
+    'stream_known_fa',
+    'unknown_precision',
+    'unknown_recall',
+    'auroc',
+    'alert_burden',
+]
+
+
+def test_study_a_pooled_rows_equal_pre_change_rows(fixture_rows):
+    _, _, rows = fixture_rows
+    pooled = [r for r in rows if r['fa_mode'] == 'pooled']
+    assert len(pooled) == len(PRE_CHANGE_ROWS)
+    for row in pooled:
+        observed = [row[m] for m in PINNED_METRICS]
+        assert observed == pytest.approx(PRE_CHANGE_ROWS[(row['rule'], row['target_fa'])], abs=1e-5)
 
 
 def test_study_a_closed_world_maps_argmax_to_class_names(fixture_rows):
@@ -120,7 +164,9 @@ def test_study_a_write_results_layout_and_roundtrip(tmp_path, fixture_rows):
     assert json.loads((out / 'config.json').read_text()) == {'seeds': [0, 1]}
     assert json.loads((out / 'seed_0' / 'metrics.json').read_text())[0]['rule'] == 'confidence'
     summary = pd.read_csv(out / 'summary.csv')
-    assert len(summary) == len(NOVELTY_RULES) * len(DEFAULT_FA_TARGETS)
+    assert len(summary) == len(NOVELTY_RULES) * len(DEFAULT_FA_TARGETS) * len(FA_MODES)
+    assert not {'val_fa_by_class_mean', 'fa_excluded_classes_mean'} & set(summary.columns)
+    assert 'fa_mode' in summary.columns
     assert {'auroc_mean', 'auroc_std', 'stream_known_fa_mean', 'median_delay_s_mean', 'n_seeds'} <= set(summary.columns)
     assert (summary['n_seeds'] == 2).all()
 
@@ -136,7 +182,7 @@ def test_study_a_make_run_id_format():
 
 
 def test_summarize_non_null_counts():
-    base = {'rule': 'r', 'target_fa': 0.05}
+    base = {'rule': 'r', 'target_fa': 0.05, 'fa_mode': 'pooled'}
     per_seed = {
         0: [{**base, 'median_delay_s': None, 'never_set': None}],
         1: [{**base, 'median_delay_s': 4.0, 'never_set': None}],

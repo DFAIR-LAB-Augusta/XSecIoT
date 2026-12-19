@@ -18,6 +18,7 @@ from firce.experiments.split import split_device_time_blocks
 from firce.experiments.study_a import build_scores_frame, evaluate_seed, make_run_id, write_results
 from firce.experiments.study_bc import explain_stream, run_study_c
 from firce.novelty.evaluation import evaluate_explanation_utility
+from firce.novelty.thresholds import FA_MODES
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 BC_RULE = 'combined'
 BC_TARGET = 0.05
+BC_FA_MODE = 'per_class'
 
 
 def _json_default(value: Any) -> Any:
@@ -159,6 +161,7 @@ def run_experiment(
     per_seed: dict[int, list[dict[str, Any]]] = {}
     scores: dict[int, pd.DataFrame] = {}
     val_strategies: dict[int, str] = {}
+    fa_excluded: dict[str, dict[str, list[str]]] = {}
     for seed in seeds:
         split = (
             preset.splitter(data, preset, seed)
@@ -173,10 +176,17 @@ def run_experiment(
         names = class_names_of(runtime)
         rows = evaluate_seed(val, stream, preset.held_out, names)
         per_seed[seed] = rows
+        fa_excluded[str(seed)] = {
+            str(r['target_fa']): r['fa_excluded_classes']
+            for r in rows
+            if r['rule'] == BC_RULE and r['fa_mode'] == BC_FA_MODE
+        }
         scores[seed] = build_scores_frame(stream, rows)
         if study_b or study_c:
-            row = next(r for r in rows if r['rule'] == BC_RULE and r['target_fa'] == BC_TARGET)
-            flags = scores[seed][f'flag_{BC_RULE}_{BC_TARGET}'].to_numpy(dtype=bool)
+            row = next(
+                r for r in rows if r['rule'] == BC_RULE and r['target_fa'] == BC_TARGET and r['fa_mode'] == BC_FA_MODE
+            )
+            flags = scores[seed][f'flag_{BC_RULE}_{BC_TARGET}_{BC_FA_MODE}'].to_numpy(dtype=bool)
             seed_dir.mkdir(parents=True, exist_ok=True)
             _study_bc(
                 runtime,
@@ -209,6 +219,8 @@ def run_experiment(
         'llm_model_path': llm_model_path,
         'git_sha': _git_sha(),
         'val_strategy': {str(seed): strategy for seed, strategy in val_strategies.items()},
+        'fa_modes': list(FA_MODES),
+        'fa_excluded_classes': fa_excluded,
         'peak_rss_kb': peak_rss_kb,
     }
     if preset.describe is not None:
