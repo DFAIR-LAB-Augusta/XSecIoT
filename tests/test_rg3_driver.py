@@ -12,7 +12,7 @@ import pytest
 from firce.experiments.__main__ import build_parser
 from firce.experiments.driver import run_experiment
 from firce.experiments.presets import PRESETS, REPO_ROOT
-from firce.experiments.rg3 import RG3_TIMESTAMP_FORMAT
+from firce.experiments.rg3 import GT_COLUMNS, RG3_TIMESTAMP_FORMAT, split_rg3_sessions
 
 
 def _rows(labels, start_minute=0, bare_first=False):
@@ -126,7 +126,31 @@ def test_splitter_maps_sessions(rg3_setup):
     assert set(split.stream['Label']) == {'Benign', 'HULK_HTTP_Flood'}
     assert list(split.gt_windows['tag']) == ['he']
     for frame in (split.train, split.val, split.stream):
-        assert not {'start_unix', 'end_unix', 'attempt'} & set(frame.columns)
+        assert not (set(GT_COLUMNS) - {'label'}) & set(frame.columns)
+
+
+def test_splitter_without_stream_sessions_has_no_gt_windows(tmp_path, rg3_tree):
+    mix = ['Benign', 'TCP_SYN_Flood'] * 30
+    sessions = [
+        {'tag': 'tr', 'split': 'train', 'rows': _rows(mix, 0, bare_first=True)},
+        {'tag': 'cal', 'split': 'calibration', 'rows': _rows(mix, 10)},
+    ]
+    tree = rg3_tree(tmp_path / 'data', sessions)
+    manifest = tmp_path / 'sessions.toml'
+    _write_manifest(manifest, tree, sessions)
+    preset = dataclasses.replace(PRESETS['rg3'], path=str(manifest))
+    data = preset.loader(preset)
+    assert preset.splitter(data, preset, 0).gt_windows is None
+
+
+def test_run_experiment_without_gt_windows_records_first_flow(tmp_path, rg3_setup):
+    _, _, preset = rg3_setup
+
+    def splitter(data, preset, seed):
+        return dataclasses.replace(split_rg3_sessions(data, preset, seed), gt_windows=None)
+
+    run_dir = run_experiment(dataclasses.replace(preset, splitter=splitter), [0], tmp_path / 'out')
+    assert json.loads((run_dir / 'config.json').read_text())['change_point_source'] == 'first_flow'
 
 
 def test_run_experiment_one_seed(tmp_path, rg3_setup):
