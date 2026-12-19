@@ -1,0 +1,122 @@
+"""Tests for the rg3 preset, session splitter and driver wiring (issue #203)."""
+
+import dataclasses
+import json
+import subprocess
+import sys
+
+import pytest
+
+from firce.experiments.__main__ import build_parser
+from firce.experiments.driver import run_experiment
+from firce.experiments.presets import PRESETS, REPO_ROOT
+from firce.experiments.rg3 import RG3_TIMESTAMP_FORMAT
+
+
+def _rows(labels, start_minute=0, bare_first=False):
+    rows = []
+    for i, label in enumerate(labels):
+        stamp = f'2026-12-05T18:{start_minute + i // 60:02d}:{i % 60:02d}.{i:06d}+00:00'
+        if bare_first and i == 0:
+            stamp = f'2026-12-05T18:{start_minute:02d}:00+00:00'
+        rows.append(dict(src_ip='192.168.30.10', dst_ip='8.8.8.8', label=label, timestamp=stamp))
+    return rows
+
+
+def _write_manifest(path, tree, sessions):
+    lines = ['schema = 1', f'data_root = "{tree.root}"']
+    for spec in sessions:
+        lines += [
+            '[[session]]',
+            f'tag = "{spec["tag"]}"',
+            f'split = "{spec["split"]}"',
+            f'passive = "p-{spec["tag"]}"',
+            f'review = "20261205T000000Z-{spec["tag"]}"',
+        ]
+        if spec.get('provisional'):
+            lines.append('provisional = true')
+    path.write_text('\n'.join(lines) + '\n')
+
+
+@pytest.fixture
+def rg3_setup(tmp_path, rg3_tree):
+    mix = ['Benign', 'TCP_SYN_Flood'] * 30
+    sessions = [
+        {'tag': 'tr', 'split': 'train', 'rows': _rows(mix, 0, bare_first=True)},
+        {'tag': 'cal', 'split': 'calibration', 'rows': _rows(mix, 10), 'provisional': True},
+        {'tag': 'ke', 'split': 'known_eval', 'rows': _rows(['Benign'] * 20, 20)},
+        {'tag': 'he', 'split': 'heldout_eval', 'rows': _rows(['HULK_HTTP_Flood'] * 20, 30)},
+    ]
+    tree = rg3_tree(tmp_path / 'data', sessions)
+    manifest = tmp_path / 'sessions.toml'
+    _write_manifest(manifest, tree, sessions)
+    preset = PRESETS['rg3']
+    return tree, manifest, dataclasses.replace(preset, path=str(manifest))
+
+
+def test_preset_registered_and_defaults():
+    preset = PRESETS['rg3']
+    assert preset.timestamp_format == RG3_TIMESTAMP_FORMAT
+    assert 'rg3' in build_parser().parse_args(['--preset', 'rg3']).preset
+    assert PRESETS['dfair'].loader is None
+    assert PRESETS['dfair'].splitter is None
+
+
+def test_splitter_maps_sessions(rg3_setup):
+    _, _, preset = rg3_setup
+    data = preset.loader(preset)
+    split = preset.splitter(data, preset, 0)
+    assert split.val_strategy == 'session'
+    assert set(split.train['session_id']) == {'tr'}
+    assert set(split.val['session_id']) == {'cal'}
+    assert set(split.stream['session_id']) == {'ke', 'he'}
+    assert set(split.stream['Label']) == {'Benign', 'HULK_HTTP_Flood'}
+
+
+def test_run_experiment_one_seed(tmp_path, rg3_setup):
+    _, _, preset = rg3_setup
+    run_dir = run_experiment(preset, [0], tmp_path / 'out')
+    config = json.loads((run_dir / 'config.json').read_text())
+    assert config['provisional'] is True
+    assert config['provisional_sessions'] == ['cal']
+    assert config['loader_report']['provisional_tags'] == ['cal']
+    assert isinstance(config['peak_rss_kb'], int | float)
+    assert config['peak_rss_kb'] > 0
+    assert config['val_strategy'] == {'0': 'session'}
+    assert (run_dir / 'summary.csv').stat().st_size > 0
+
+
+def test_out_root_inside_data_root_rejected(rg3_setup):
+    tree, _, preset = rg3_setup
+    out = tree.root / 'results'
+    with pytest.raises(ValueError, match='protected data root'):
+        run_experiment(preset, [0], out)
+    assert not out.exists()
+
+
+def test_cli_warns_and_prints_report(tmp_path, rg3_setup):
+    _, manifest, _ = rg3_setup
+    result = subprocess.run(
+        [
+            sys.executable,
+            '-m',
+            'firce.experiments',
+            '--preset',
+            'rg3',
+            '--dataPath',
+            str(manifest),
+            '--seeds',
+            '0',
+            '--out',
+            str(tmp_path / 'out'),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert 'provisional' in result.stderr.lower()
+    assert 'absent classes:' in result.stderr
+    assert (tmp_path / 'out' / 'rg3').is_dir()

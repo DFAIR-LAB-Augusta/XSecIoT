@@ -4,6 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from firce.classes import DEFAULT_HELD_OUT
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from firce.experiments.split import SplitResult
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -18,11 +26,39 @@ class DatasetPreset:
     held_out: tuple[str, ...]
     timestamp_format: str
     device_column: str
+    loader: Callable[[DatasetPreset], Any] | None = None
+    splitter: Callable[[Any, DatasetPreset, int], SplitResult] | None = None
+    describe: Callable[[Any], dict[str, Any]] | None = None
+    protected_root: Callable[[DatasetPreset], Path] | None = None
 
     @property
     def resolved_path(self) -> Path:
         """Dataset path resolved against the repository root, independent of the cwd."""
         return REPO_ROOT / self.path
+
+
+def _rg3_loader(preset: DatasetPreset) -> Any:
+    from firce.experiments.rg3 import load_rg3_preset
+
+    return load_rg3_preset(preset)
+
+
+def _rg3_splitter(data: Any, preset: DatasetPreset, seed: int) -> SplitResult:
+    from firce.experiments.rg3 import split_rg3_sessions
+
+    return split_rg3_sessions(data, preset, seed)
+
+
+def _rg3_describe(data: Any) -> dict[str, Any]:
+    from firce.experiments.rg3 import describe_rg3
+
+    return describe_rg3(data)
+
+
+def _rg3_protected_root(preset: DatasetPreset) -> Path:
+    from firce.experiments.rg3 import rg3_data_root
+
+    return rg3_data_root(preset)
 
 
 PRESETS: dict[str, DatasetPreset] = {
@@ -33,5 +69,17 @@ PRESETS: dict[str, DatasetPreset] = {
         held_out=('HTTP_Flood',),
         timestamp_format='%d-%m-%Y %H:%M',
         device_column='device_id',
+    ),
+    'rg3': DatasetPreset(
+        name='rg3',
+        path='configs/rg3/sessions.toml',
+        label_column='Label',
+        held_out=DEFAULT_HELD_OUT,
+        timestamp_format='%Y-%m-%d %H:%M:%S.%f',
+        device_column='device_id',
+        loader=_rg3_loader,
+        splitter=_rg3_splitter,
+        describe=_rg3_describe,
+        protected_root=_rg3_protected_root,
     ),
 }

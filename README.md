@@ -175,7 +175,7 @@ make label UNLABELED_DATASET_PATH=datasets/CEFlows2/CEFlows2_merged.csv
 # Merge datasets
 make merge LABELED_DATASET_PATH=datasets/CEFlows2/indiv
 
-# Label CAPEX captures by attack window (see docs/CAPEX_LABELING.md)
+# Legacy: label old-format CAPEX captures by attack window (see docs/CAPEX_LABELING.md; not for RG3)
 make capex-label FLOWS_CSV=data/flows/<device>_<session>_flow.csv GT_CSV=data/logs/<device>_<session>_GT.csv FLOW_TZ=UTC
 
 # Aggregate performance
