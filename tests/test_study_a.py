@@ -9,6 +9,7 @@ import pytest
 
 from firce.experiments.scoring import ScoredSplit
 from firce.experiments.study_a import (
+    _delay_metrics,
     _recall_metrics,
     build_scores_frame,
     build_sessions,
@@ -518,3 +519,61 @@ def test_study_a_summary_carries_macro_and_supported_recall():
         assert f'{column}_mean' in table.columns
         assert f'{column}_std' in table.columns
     assert 'recall_basis_mean' not in table.columns
+
+
+def _gt(rows):
+    return pd.DataFrame(rows, columns=['tag', 'device', 'label', 'attempt', 'start_unix', 'end_unix'])
+
+
+def _delay_row(stream, flags, gt_windows):
+    sessions = build_sessions(stream, HELD_OUT, lookback_s=1800, gt_windows=gt_windows)
+    return sessions, _delay_metrics(stream, np.asarray(flags, dtype=bool), sessions)
+
+
+def test_study_a_gt_change_point_precedes_first_flow():
+    stream = _timeline([0, 100, 700, 760, 5000], ['benign', 'benign', 'scan', 'scan', 'benign'])
+    gt = _gt([['t', 'd1', 'scan', 1, 600.0, 800.0]])
+    sessions, metrics = _delay_row(stream, [0, 0, 1, 1, 0], gt)
+    attacks = [s for s in sessions if s['session_type'] == 'attack']
+    assert [(s['change_point'], s['label']) for s in attacks] == [(600.0, 'scan')]
+    assert list(attacks[0]['index']) == [0, 1, 2, 3]
+    assert metrics['n_attack_sessions'] == 1
+    assert metrics['n_detected'] == 1
+    assert metrics['median_delay_s'] == 100.0
+    assert metrics['median_delay_flows'] == 0
+    assert metrics['detected_by_class'] == {'scan': {'sessions': 1, 'detected': 1}}
+
+
+def test_study_a_gt_attempt_without_flows_is_undetected():
+    stream = _timeline([0, 100, 5000], ['benign', 'benign', 'benign'])
+    gt = _gt([['t', 'd1', 'scan', 1, 4900.0, 5100.0], ['t', 'd1', 'scan', 2, 9000.0, 9100.0]])
+    _, metrics = _delay_row(stream, [0, 1, 1], gt)
+    assert metrics['n_attack_sessions'] == 2
+    assert metrics['n_attack_sessions_without_flows'] == 1
+    assert metrics['n_detected'] == 1
+    assert metrics['detected_by_class'] == {'scan': {'sessions': 2, 'detected': 1}}
+
+
+def test_study_a_known_class_gt_window_removes_stable_window():
+    times = list(range(0, 5400, 100))
+    stream = _timeline(times, ['benign'] * len(times))
+    plain = [s for s in build_sessions(stream, HELD_OUT, 1800) if s['session_type'] == 'stable']
+    gt = _gt([['t', 'd1', 'dos', 1, 2000.0, 2100.0]])
+    sessions = build_sessions(stream, HELD_OUT, 1800, gt_windows=gt)
+    assert [s for s in sessions if s['session_type'] == 'attack'] == []
+    stable = [s for s in sessions if s['session_type'] == 'stable']
+    assert len(plain) == 3
+    assert [int(s['index'][0]) for s in stable] == [0, 36]
+
+
+def test_study_a_sessions_without_gt_are_unchanged():
+    times = [0, 60, 600, 660, 10000, 10060, 12000]
+    stream = _timeline(times, ['benign', 'benign', 'scan', 'scan', 'scan', 'scan', 'benign'])
+    sessions = build_sessions(stream, HELD_OUT, lookback_s=1800)
+    assert [(s['session_type'], s['change_point'], list(map(int, s['index']))) for s in sessions] == [
+        ('attack', 600.0, [0, 1, 2, 3]),
+        ('attack', 10000.0, [4, 5]),
+        ('stable', None, [6]),
+    ]
+    assert all('label' not in s for s in sessions)
+    assert _delay_metrics(stream, np.zeros(7, dtype=bool), sessions)['detected_by_class'] == {}

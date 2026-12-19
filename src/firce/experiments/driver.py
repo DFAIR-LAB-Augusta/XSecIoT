@@ -161,6 +161,7 @@ def run_experiment(
     per_seed: dict[int, list[dict[str, Any]]] = {}
     scores: dict[int, pd.DataFrame] = {}
     val_strategies: dict[int, str] = {}
+    change_point_source = 'first_flow'
     fa_excluded: dict[str, dict[str, list[str]]] = {}
     for seed in seeds:
         split = (
@@ -169,6 +170,8 @@ def run_experiment(
             else split_device_time_blocks(data, preset, seed)
         )
         val_strategies[seed] = split.val_strategy
+        if split.gt_windows is not None:
+            change_point_source = 'gt_log'
         seed_dir = run_dir / f'seed_{seed}'
         runtime = build_runtime(
             split.train.drop(columns='provenance', errors='ignore'),
@@ -182,7 +185,7 @@ def run_experiment(
         val = score_frame(runtime, split.val, preset)
         stream = score_frame(runtime, split.stream, preset)
         names = class_names_of(runtime)
-        rows = evaluate_seed(val, stream, preset.held_out, names)
+        rows = evaluate_seed(val, stream, preset.held_out, names, gt_windows=split.gt_windows)
         per_seed[seed] = rows
         fa_excluded[str(seed)] = {
             str(r['target_fa']): r['fa_excluded_classes']
@@ -227,6 +230,7 @@ def run_experiment(
         'llm_model_path': llm_model_path,
         'git_sha': _git_sha(),
         'val_strategy': {str(seed): strategy for seed, strategy in val_strategies.items()},
+        'change_point_source': change_point_source,
         'fa_modes': list(FA_MODES),
         'fa_excluded_classes': fa_excluded,
         'peak_rss_kb': peak_rss_kb,

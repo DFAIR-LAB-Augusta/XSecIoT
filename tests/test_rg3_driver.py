@@ -45,7 +45,14 @@ def rg3_setup(tmp_path, rg3_tree):
         {'tag': 'tr', 'split': 'train', 'rows': _rows(mix, 0, bare_first=True)},
         {'tag': 'cal', 'split': 'calibration', 'rows': _rows(mix, 10), 'provisional': True},
         {'tag': 'ke', 'split': 'known_eval', 'rows': _rows(['Benign'] * 20, 20)},
-        {'tag': 'he', 'split': 'heldout_eval', 'rows': _rows(['HULK_HTTP_Flood'] * 20, 30)},
+        {
+            'tag': 'he',
+            'split': 'heldout_eval',
+            'rows': _rows(['HULK_HTTP_Flood'] * 20, 30),
+            'gt': [
+                dict(device='camA', label='HULK_HTTP_Flood', attempt=1, start_unix=1796495400.0, end_unix=1796495430.0)
+            ],
+        },
     ]
     tree = rg3_tree(tmp_path / 'data', sessions)
     manifest = tmp_path / 'sessions.toml'
@@ -71,6 +78,9 @@ def test_splitter_maps_sessions(rg3_setup):
     assert set(split.val['session_id']) == {'cal'}
     assert set(split.stream['session_id']) == {'ke', 'he'}
     assert set(split.stream['Label']) == {'Benign', 'HULK_HTTP_Flood'}
+    assert list(split.gt_windows['tag']) == ['he']
+    for frame in (split.train, split.val, split.stream):
+        assert not {'start_unix', 'end_unix', 'attempt'} & set(frame.columns)
 
 
 def test_run_experiment_one_seed(tmp_path, rg3_setup):
@@ -83,6 +93,8 @@ def test_run_experiment_one_seed(tmp_path, rg3_setup):
     assert isinstance(config['peak_rss_kb'], int | float)
     assert config['peak_rss_kb'] > 0
     assert config['val_strategy'] == {'0': 'session'}
+    assert config['change_point_source'] == 'gt_log'
+    assert config['loader_report']['gt_attempts'] == {'he': 1}
     assert (run_dir / 'summary.csv').stat().st_size > 0
 
 

@@ -23,12 +23,13 @@ STRATIFIED_VAL_FRAC = 0.2
 
 @dataclass(frozen=True)
 class SplitResult:
-    """Train, val and stream partitions plus how val was chosen ('block' or 'stratified')."""
+    """Train, val and stream partitions plus how val was chosen ('block' or 'stratified') and, for RG3, the ground-truth attempts of the stream sessions."""
 
     train: pd.DataFrame
     val: pd.DataFrame
     stream: pd.DataFrame
     val_strategy: str = 'block'
+    gt_windows: pd.DataFrame | None = None
 
 
 def split_device_time_blocks(

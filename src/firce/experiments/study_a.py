@@ -60,30 +60,85 @@ def novelty_scores(rule: str, split: ScoredSplit) -> np.ndarray:
     raise ValueError(f'Unknown novelty rule {rule!r}; expected one of {NOVELTY_RULES}')
 
 
+def _stable_sessions(
+    rows: np.ndarray,
+    times: np.ndarray,
+    held: np.ndarray,
+    device: Any,
+    lookback_s: float,
+    blocked: Sequence[tuple[float, float]] = (),
+) -> list[dict[str, Any]]:
+    """Non-overlapping lookback_s windows with no held-out flow and no overlap with a `blocked` (start, end) span."""
+    sessions: list[dict[str, Any]] = []
+    window_start = float(times[0])
+    while window_start <= times[-1]:
+        window_end = window_start + lookback_s
+        in_window = (times >= window_start) & (times < window_end)
+        clear = not any(start < window_end and end >= window_start for start, end in blocked)
+        if clear and in_window.any() and not held[in_window].any():
+            sessions.append({
+                'session_type': 'stable',
+                'device': device,
+                'index': rows[in_window],
+                'change_point': None,
+            })
+        window_start += lookback_s
+    return sessions
+
+
 def build_sessions(
-    stream: ScoredSplit, held_out: Collection[str], lookback_s: float = DEFAULT_LOOKBACK_S
+    stream: ScoredSplit,
+    held_out: Collection[str],
+    lookback_s: float = DEFAULT_LOOKBACK_S,
+    gt_windows: pd.DataFrame | None = None,
 ) -> list[dict[str, Any]]:
     """
     Build attack and stable sessions from a stream (decision D5).
 
-    Per device, time-sorted, each contiguous run of held-out flows (consecutive gaps
-    <= lookback_s) is one attack session with window [first held-out time - lookback_s,
-    last held-out time] and change_point = first held-out time. Stable sessions are
-    non-overlapping lookback_s windows per device that contain no held-out flow.
+    Without `gt_windows`, per device, time-sorted, each contiguous run of held-out flows
+    (consecutive gaps <= lookback_s) is one attack session with window [first held-out
+    time - lookback_s, last held-out time] and change_point = first held-out time.
+    Stable sessions are non-overlapping lookback_s windows per device that contain no
+    held-out flow.
+
+    With `gt_windows` (columns device, label, start_unix, end_unix), each held-out GT attempt
+    is one attack session: the device's rows in [start_unix - lookback_s, end_unix], change_point
+    = start_unix and `label` kept; an attempt with no rows still yields a session with an empty
+    index. Stable windows must also not overlap any GT attempt of that device, whatever its label.
 
     Returns:
         Dicts with `session_type`, `device`, `index` (stream row positions, time-sorted)
-        and `change_point` (None for stable sessions).
+        and `change_point` (None for stable sessions); GT attack sessions also carry `label`.
     """
-    is_held_out = np.isin(stream.y_true, list(held_out))
+    held_out = list(held_out)
+    is_held_out = np.isin(stream.y_true, held_out)
     sessions: list[dict[str, Any]] = []
+    if gt_windows is not None:
+        attempts = gt_windows[gt_windows['label'].isin(held_out)]
+        for attempt in attempts.itertuples(index=False):
+            mask = stream.device == attempt.device
+            rows = np.flatnonzero(mask)
+            rows = rows[np.argsort(stream.timestamp[rows], kind='stable')]
+            times = stream.timestamp[rows]
+            in_window = (times >= attempt.start_unix - lookback_s) & (times <= attempt.end_unix)
+            sessions.append({
+                'session_type': 'attack',
+                'device': attempt.device,
+                'index': rows[in_window],
+                'change_point': float(attempt.start_unix),
+                'label': attempt.label,
+            })
     for device in pd.unique(stream.device):
         rows = np.flatnonzero(stream.device == device)
         rows = rows[np.argsort(stream.timestamp[rows], kind='stable')]
         times = stream.timestamp[rows]
         held = is_held_out[rows]
+        if gt_windows is not None:
+            device_gt = gt_windows[gt_windows['device'] == device]
+            blocked = list(zip(device_gt['start_unix'], device_gt['end_unix'], strict=True))
+            sessions.extend(_stable_sessions(rows, times, held, device, lookback_s, blocked))
+            continue
         held_times = times[held]
-
         if held_times.size:
             breaks = np.flatnonzero(np.diff(held_times) > lookback_s) + 1
             for burst in np.split(held_times, breaks):
@@ -95,18 +150,7 @@ def build_sessions(
                     'index': rows[in_window],
                     'change_point': start,
                 })
-
-        window_start = float(times[0])
-        while window_start <= times[-1]:
-            in_window = (times >= window_start) & (times < window_start + lookback_s)
-            if in_window.any() and not held[in_window].any():
-                sessions.append({
-                    'session_type': 'stable',
-                    'device': device,
-                    'index': rows[in_window],
-                    'change_point': None,
-                })
-            window_start += lookback_s
+        sessions.extend(_stable_sessions(rows, times, held, device, lookback_s))
     return sessions
 
 
@@ -171,12 +215,11 @@ def _median(values: list[float]) -> float | None:
     return float(np.median(values)) if values else None
 
 
-def _delay_metrics(
-    stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[dict[str, Any]]
-) -> dict[str, float | int | None]:
+def _delay_metrics(stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[dict[str, Any]]) -> dict[str, Any]:
     delays_s: list[float] = []
     delays_flows: list[float] = []
-    n_attack = n_detected = stable_alerts = stable_flows = 0
+    n_attack = n_detected = n_without_flows = stable_alerts = stable_flows = 0
+    by_class: dict[str, dict[str, int]] = {}
     for session in sessions:
         index = session['index']
         result = evaluate_detection_delay(
@@ -184,8 +227,16 @@ def _delay_metrics(
         )
         if session['session_type'] == 'attack':
             n_attack += 1
+            n_without_flows += int(not (stream.timestamp[index] >= session['change_point']).any())
+            counts = (
+                by_class.setdefault(session['label'], {'sessions': 0, 'detected': 0}) if 'label' in session else None
+            )
+            if counts is not None:
+                counts['sessions'] += 1
             if result['detected']:
                 n_detected += 1
+                if counts is not None:
+                    counts['detected'] += 1
                 delays_s.append(result['delay_seconds'])
                 delays_flows.append(result['delay_flows'])
         else:
@@ -194,6 +245,8 @@ def _delay_metrics(
     return {
         'n_attack_sessions': n_attack,
         'n_detected': n_detected,
+        'n_attack_sessions_without_flows': n_without_flows,
+        'detected_by_class': by_class,
         'median_delay_s': _median(delays_s),
         'median_delay_flows': _median(delays_flows),
         'stable_fa_rate': stable_alerts / stable_flows if stable_flows else None,
@@ -207,6 +260,7 @@ def evaluate_seed(
     class_names: Sequence[str],
     fa_targets: Sequence[float] = DEFAULT_FA_TARGETS,
     lookback_s: float = DEFAULT_LOOKBACK_S,
+    gt_windows: pd.DataFrame | None = None,
 ) -> list[dict[str, Any]]:
     """
     Evaluate every rule at every false-alert target and matching mode for one seed.
@@ -219,6 +273,8 @@ def evaluate_seed(
             `model.classes_` through the label encoder; these are the names `y_true` uses.
         fa_targets: Matched false-alert targets on val.
         lookback_s: Session lookback window in seconds.
+        gt_windows: Ground-truth attempts (device, label, start_unix, end_unix) that define attack sessions and
+            their change points; None builds sessions from the first held-out flow of each burst.
 
     Returns:
         One row per rule in NOVELTY_RULES, target in fa_targets and mode in FA_MODES, with the threshold,
@@ -232,7 +288,7 @@ def evaluate_seed(
         raise ValueError(f'class_names has {names.shape[0]} entries for {stream.probas.shape[1]} probability columns')
     unknown = np.isin(stream.y_true, list(held_out))
     known = ~unknown
-    sessions = build_sessions(stream, held_out, lookback_s)
+    sessions = build_sessions(stream, held_out, lookback_s, gt_windows)
     closed = evaluate_closed_world(stream.y_true[known], names[np.argmax(stream.probas[known], axis=1)])
 
     rows: list[dict[str, Any]] = []

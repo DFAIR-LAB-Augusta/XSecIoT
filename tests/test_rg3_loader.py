@@ -191,3 +191,51 @@ def test_provenance_marks_supported_and_quarantine_rows(tmp_path, rg3_tree):
     frame = _load(tree).frames['train']
     assert list(frame['provenance']) == ['supported', 'supported', 'quarantine:no_service']
     assert list(frame['Label']) == ['Benign', 'HTTP_Flood', 'Slowloris']
+
+
+def _gt(device='camA', label='HULK_HTTP_Flood', attempt=1, start=1000.0, end=1060.0):
+    return dict(device=device, label=label, attempt=attempt, start_unix=start, end_unix=end)
+
+
+def test_gt_read_from_active_folder_for_stream_sessions(tmp_path, rg3_tree):
+    gt = [_gt(), _gt(label='ARP_Spoof_Bidirectional_MITM', attempt=2), _gt(device='ghost', attempt=3)]
+    tree = rg3_tree(
+        tmp_path,
+        [
+            {'tag': 'tr', 'split': 'train'},
+            {'tag': 'ev', 'split': 'heldout_eval', 'rows': [_row('HULK_HTTP_Flood', '192.168.30.10', '8.8.8.8')]},
+        ],
+    )
+    # rg3_tree writes an empty GT file; replace it with attempts
+    (log,) = (tree.root / 'active').glob('*-ev/logs/*_GT.csv')
+    pd.DataFrame([dict(session_id='ev', target_ip='x', **g) for g in gt]).to_csv(log, index=False)
+    result = _load(tree)
+    assert list(result.gt.columns) == ['tag', 'device', 'label', 'attempt', 'start_unix', 'end_unix']
+    assert set(result.gt['tag']) == {'ev'}
+    assert len(result.gt) == 3
+    assert result.report.gt_attempts == {'ev': 3}
+    assert result.report.unmatched_gt == {'ev': {'ghost': 1}}
+    assert 'held-out GT attempts in ev: 3' in result.format_report()
+    assert 'GT' not in ''.join(result.frames['heldout_eval'].columns)
+
+
+def test_train_sessions_need_no_active_folder(tmp_path, rg3_tree):
+    tree = rg3_tree(tmp_path, [{'tag': 'tr', 'split': 'train'}])
+    assert not (tree.root / 'active').exists()
+    result = _load(tree)
+    assert result.gt.empty
+    assert result.report.gt_attempts == {}
+
+
+def test_stream_session_without_unique_active_folder(tmp_path, rg3_tree):
+    tree = rg3_tree(tmp_path, [{'tag': 'ev', 'split': 'heldout_eval', 'rows': [_row('HULK_HTTP_Flood')]}])
+    for folder in (tree.root / 'active').iterdir():
+        for child in sorted(folder.rglob('*'), reverse=True):
+            child.unlink() if child.is_file() else child.rmdir()
+        folder.rmdir()
+    with pytest.raises(RG3LoadError, match='active folder'):
+        _load(tree)
+    (tree.root / 'active' / '20261201T000000Z-ev' / 'logs').mkdir(parents=True)
+    (tree.root / 'active' / '20261202T000000Z-ev').mkdir()
+    with pytest.raises(RG3LoadError, match='found 2'):
+        _load(tree)
