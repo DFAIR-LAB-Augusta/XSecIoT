@@ -172,6 +172,14 @@ def test_quarantine_to_held_out_class_in_training_session(tmp_path, rg3_tree):
         _load(tree)
 
 
+def test_quarantine_row_is_kept_with_attempt_class(tmp_path, rg3_tree):
+    row = _row('quarantine:no_service', attempt_key='tr:HTTP_Flood:1')
+    tree = rg3_tree(tmp_path, [{'tag': 'tr', 'rows': [row]}])
+    result = _load(tree)
+    assert list(result.frames['train']['Label']) == ['HTTP_Flood']
+    assert result.report.dropped == {'tr': {}}
+
+
 def test_unknown_label_outside_vocabulary(tmp_path, rg3_tree):
     tree = rg3_tree(tmp_path, [{'tag': 'tr', 'rows': [_row('Made_Up_Attack')]}])
     with pytest.raises(RG3LoadError, match='vocabulary'):
