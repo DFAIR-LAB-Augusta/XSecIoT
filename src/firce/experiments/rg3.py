@@ -1,0 +1,193 @@
+"""RG3 session loader: joins each manifest session's flow CSV to its review labels for Direction 3."""
+
+from __future__ import annotations
+
+import json
+import re
+
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+import pandas as pd
+
+from firce.classes import DEFAULT_HELD_OUT, KNOWN_CLASSES, canonicalize_label
+from firce.experiments.rg3_manifest import load_device_map, load_manifest
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from firce.experiments.rg3_manifest import DeviceMap, RG3Manifest, SessionEntry
+
+RG3_TIMESTAMP_FORMAT = '%Y-%m-%d %H:%M:%S.%f'
+LOADED_SPLITS = ('train', 'calibration', 'known_eval', 'heldout_eval')
+KEY_COLUMNS = ('src_ip', 'src_port', 'dst_ip', 'dst_port', 'protocol', 'timestamp')
+LABEL_COLUMNS = ('flow_row', *KEY_COLUMNS, 'proposed_label', 'attempt_key')
+ADDED_COLUMNS = ('Label', 'device_id', 'session_id')
+
+
+class RG3LoadError(ValueError):
+    """An RG3 session failed a join, integrity or label check."""
+
+
+@dataclass(frozen=True)
+class RG3Report:
+    """What the loader kept, dropped and skipped."""
+
+    dropped: dict[str, dict[str, int]] = field(default_factory=dict)
+    class_counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    absent_classes: tuple[str, ...] = ()
+    pending_tags: tuple[str, ...] = ()
+    provisional_tags: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RG3Load:
+    """Loaded RG3 splits and their report."""
+
+    frames: dict[str, pd.DataFrame]
+    report: RG3Report
+
+    def format_report(self) -> list[str]:
+        """Text lines describing per-session drops, per-split class counts and absent classes."""
+        lines = []
+        for tag, counts in self.report.dropped.items():
+            dropped = ', '.join(f'{label}={n}' for label, n in sorted(counts.items())) or 'none'
+            lines.append(f'dropped in {tag}: {dropped}')
+        for split, counts in self.report.class_counts.items():
+            body = ', '.join(f'{cls}={n}' for cls, n in sorted(counts.items())) or 'empty'
+            lines.append(f'{split}: {body}')
+        lines.append('absent classes: ' + (', '.join(self.report.absent_classes) or 'none'))
+        lines.append('pending sessions: ' + (', '.join(self.report.pending_tags) or 'none'))
+        lines.append('provisional sessions: ' + (', '.join(self.report.provisional_tags) or 'none'))
+        return lines
+
+
+def _is_dropped(label: str) -> bool:
+    return label in ('ambiguous', 'unattributed_attacker') or label.startswith(('review:', 'Config_Tamper_'))
+
+
+def _canonical(label: str, tag: str) -> str:
+    try:
+        return canonicalize_label(label)
+    except ValueError:
+        raise RG3LoadError(f'{tag}: label {label!r} is outside the RG3 vocabulary') from None
+
+
+def _quarantine_class(attempt_key: str, tag: str) -> str:
+    parts = attempt_key.split(':')
+    if len(parts) != 3 or not parts[1]:
+        raise RG3LoadError(f'{tag}: quarantine row has malformed attempt_key {attempt_key!r}')
+    return parts[1]
+
+
+def _map_labels(proposed: pd.Series, attempt_key: pd.Series, tag: str) -> tuple[pd.Series, pd.Series]:
+    """Return the canonical label per row (None where dropped) and a Series of original labels for drops."""
+    quarantine = proposed.str.startswith('quarantine:')
+    resolved = proposed.copy()
+    keys = attempt_key[quarantine]
+    resolved[quarantine] = keys.map({key: _quarantine_class(key, tag) for key in keys.unique()})
+    mapping: dict[str, str | None] = {}
+    for label in resolved.unique():
+        if label == 'background':
+            mapping[label] = 'Benign'
+        elif _is_dropped(label):
+            mapping[label] = None
+        else:
+            mapping[label] = _canonical(label, tag)
+    return resolved.map(mapping), proposed
+
+
+def _newest_review(data_root: Path, entry: SessionEntry) -> Path:
+    pattern = re.compile(rf'^\d{{8}}T\d{{6}}Z-{re.escape(entry.tag)}(-r\d+)?$')
+    review_root = data_root / 'review'
+    named = review_root / str(entry.review)
+    if not named.is_dir():
+        raise RG3LoadError(f'{entry.tag}: review folder {entry.review!r} not found under {review_root}')
+    candidates = [p.name for p in review_root.iterdir() if p.is_dir() and pattern.match(p.name)]
+    newest = max(candidates, default=None)
+    if newest != entry.review:
+        raise RG3LoadError(f'{entry.tag}: manifest names review {entry.review!r} but the newest is {newest!r}')
+    return named
+
+
+def _read_session(data_root: Path, entry: SessionEntry, devices: DeviceMap) -> tuple[pd.DataFrame, dict[str, int]]:
+    tag = entry.tag
+    review_dir = _newest_review(data_root, entry)
+    flows_dir = data_root / 'sessions' / entry.passive / 'flows'
+    csvs = list(flows_dir.glob('*_flow.csv'))
+    if len(csvs) != 1:
+        raise RG3LoadError(f'{tag}: expected exactly one *_flow.csv in {flows_dir}, found {len(csvs)}')
+    recorded = json.loads((flows_dir / 'sha256.json').read_text())['csv']
+    summary = json.loads((review_dir / 'summary.json').read_text())
+    reviewed = summary['inputs']['flow_csv']['sha256']
+    if reviewed != recorded:
+        raise RG3LoadError(f'{tag}: review labels flow CSV {reviewed}, session holds {recorded}')
+
+    flows = pd.read_csv(csvs[0])
+    labels = pd.read_csv(review_dir / 'flow_labels.csv', usecols=list(LABEL_COLUMNS), dtype=str, keep_default_na=False)
+    if len(flows) != len(labels):
+        raise RG3LoadError(f'{tag}: flow CSV has {len(flows)} rows, flow_labels has {len(labels)}')
+    if not (labels['flow_row'].to_numpy() == [str(i) for i in range(len(labels))]).all():
+        raise RG3LoadError(f'{tag}: flow_labels flow_row is not the 0-based row position')
+    for column in KEY_COLUMNS:
+        bad = flows[column].astype(str).to_numpy() != labels[column].to_numpy()
+        if bad.any():
+            row = int(bad.argmax())
+            raise RG3LoadError(f'{tag}: {column} differs at flow_row {row}')
+    clash = set(ADDED_COLUMNS) & set(flows.columns)
+    if clash:
+        raise RG3LoadError(f'{tag}: flow CSV already has columns {sorted(clash)}')
+
+    mapped, original = _map_labels(labels['proposed_label'], labels['attempt_key'], tag)
+    keep = mapped.notna().to_numpy()
+    dropped = dict(Counter(original[~keep]))
+    if entry.split in ('train', 'calibration'):
+        leaked = sorted(set(mapped[keep]) & set(DEFAULT_HELD_OUT))
+        if leaked:
+            raise RG3LoadError(f'{tag}: held-out classes {leaked} appear in {entry.split} session')
+
+    frame = flows[keep].reset_index(drop=True)
+    frame['Label'] = mapped[keep].to_numpy()
+    stamps = pd.to_datetime(frame['timestamp'], format='ISO8601', utc=True).dt.tz_localize(None)
+    frame['timestamp'] = stamps.dt.strftime(RG3_TIMESTAMP_FORMAT)
+    pairs = frame[['src_ip', 'dst_ip']].drop_duplicates()
+    lookup = {(s, d): devices.device_for(s, d) for s, d in zip(pairs['src_ip'], pairs['dst_ip'], strict=True)}
+    frame['device_id'] = [lookup[p] for p in zip(frame['src_ip'], frame['dst_ip'], strict=True)]
+    frame['session_id'] = tag
+    return frame, dropped
+
+
+def load_rg3(manifest: RG3Manifest | None = None, devices: DeviceMap | None = None) -> RG3Load:
+    """Load every non-pending manifest session, joined to its newest named review."""
+    manifest = manifest if manifest is not None else load_manifest()
+    devices = devices if devices is not None else load_device_map()
+    frames: dict[str, pd.DataFrame] = {}
+    dropped: dict[str, dict[str, int]] = {}
+    for split in LOADED_SPLITS:
+        parts = []
+        for entry in manifest.sessions_in(split):
+            frame, drops = _read_session(manifest.data_root, entry, devices)
+            parts.append(frame)
+            dropped[entry.tag] = drops
+        if parts:
+            columns = list(parts[0].columns)
+            if any(list(p.columns) != columns for p in parts):
+                raise RG3LoadError(f'{split}: sessions have differing flow CSV columns')
+            frames[split] = pd.concat(parts, ignore_index=True)
+        else:
+            frames[split] = pd.DataFrame()
+    columns = next((list(f.columns) for f in frames.values() if len(f.columns)), None)
+    if columns is not None:
+        frames = {k: (f if len(f.columns) else pd.DataFrame(columns=columns)) for k, f in frames.items()}
+    class_counts = {split: dict(Counter(f['Label'])) if 'Label' in f else {} for split, f in frames.items()}
+    seen = {cls for counts in class_counts.values() for cls in counts}
+    absent = tuple(c for c in (*KNOWN_CLASSES, *DEFAULT_HELD_OUT) if c not in seen)
+    report = RG3Report(
+        dropped=dropped,
+        class_counts=class_counts,
+        absent_classes=absent,
+        pending_tags=tuple(s.tag for s in manifest.sessions_in('pending')),
+        provisional_tags=manifest.provisional_tags,
+    )
+    return RG3Load(frames=frames, report=report)
