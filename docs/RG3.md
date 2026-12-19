@@ -73,4 +73,36 @@ uv run python -m firce.experiments --preset rg3 --seeds 0 --modelVariant feedfor
 
 Study A maps calibration to `val` and `known_eval` + `heldout_eval` to the stream; the manifest decides the split, so the seed does not change it. Run directories land under `datasets/RG3_derived/results/rg3/`, with `summary.csv` and `config.json`. `config.json` carries `peak_rss_kb`, `provisional`, `provisional_sessions` and the loader report.
 
-`provisional: true` means at least one session sits in a split only for the interim (today, known-train-05 as calibration). Such a run is a pipeline check: its numbers are not reportable. Only a run with `provisional: false`, after the known-calib-01 switch in section 2, can be reported.
+The run logs `peak RSS <n> kB` on stderr at the end (the same value is `peak_rss_kb` in `config.json`).
+
+`provisional: true` means at least one session sits in a split only for the interim (today, known-train-05 as calibration). Results stay provisional while known-train-05 is the calibration session. Such a run is a pipeline check: its numbers are not reportable. Only a run with `provisional: false`, after the known-calib-01 switch in section 2, can be reported.
+
+## 6. Study A outputs
+
+`summary.csv` has one row per rule, `target_fa` and `fa_mode`; `seed_<k>/metrics.json` has the same rows per seed, with the per-class dictionaries that `summary.csv` leaves out.
+
+**Rules.** Five rules are evaluated: `confidence`, `conformal`, `combined`, `margin` and `entropy`. `margin` flags a flow when top-1 minus top-2 probability is below tau. `entropy` flags a flow when normalised entropy (H / ln K, so in [0, 1]) is above tau. Both ignore alpha, which is stored as 0.0.
+
+**False-alert matching modes.** Every rule and target is evaluated in three `fa_mode` values, each written as its own row:
+
+- `pooled`: the flag rate over all calibration rows never exceeds the target.
+- `class_balanced`: the unweighted mean of the per-class flag rates is at most the target.
+- `per_class`: the worst per-class flag rate is at most the target. This is the headline mode (`BC_FA_MODE` in the driver).
+
+The class-aware modes pick one shared tau/alpha, not one per class. Only classes with at least ceil(1/target) calibration rows constrain it, so at a target of 0.01 a class needs 100 rows. The classes below that floor are excluded; `fa_excluded_classes` lists them on each row, and `config.json` `fa_excluded_classes` lists them per seed and target for the headline rule in `per_class` mode. When no class reaches the floor, the row falls back to the pooled threshold. `val_fa_by_class` and `stream_known_fa_by_class` give the per-class false-alert rates for checking the match.
+
+**Unknown recall and provenance.** The loader adds a `provenance` column: `supported` for flows labelled directly, and `quarantine:<disposition>` (for example `quarantine:no_service`) for attempt rows relabelled to their attack class (section 3). The column is not given to the model as a feature. The held-out stream is mostly `quarantine:no_service` rows, so recall is split:
+
+- `unknown_recall_macro` is the headline: the macro mean of per-class recall over `supported` held-out rows. `unknown_recall_by_class` holds the per-class values and `unknown_recall_supported` the pooled recall over supported rows.
+- `unknown_recall_macro_all` and `unknown_recall_by_class_all` use all held-out rows regardless of provenance.
+- `unknown_recall_by_provenance` gives recall and row count per class and provenance.
+- `recall_basis` is `supported`, or `all` when the stream carries no provenance column; in that case the headline equals the all-rows value.
+
+**GT-driven attack sessions.** When the loaded sessions have ground-truth attempt logs, sessions come from them, not from bursts of held-out flows. Each held-out GT attempt is one attack session: the device's flows in [start_unix - lookback, end_unix], with change point = `start_unix`, and its class kept as `label`. Stable windows on a device must not overlap any GT attempt of that device, whatever its class. Without GT logs the sessions fall back to bursts of held-out flows with the change point at the first one. `config.json` `change_point_source` is `gt_log` or `first_flow` accordingly.
+
+- `n_attack_sessions` counts attack sessions and `n_detected` those with an alert at or after the change point.
+- `n_attack_sessions_without_flows` counts attack sessions with no flow at or after the change point; they can never be detected.
+- `detected_by_class` maps each class to `sessions` and `detected` counts (GT sessions only).
+- `median_delay_s`, `median_delay_flows` and `stable_fa_rate` are the delay and stable-window false-alert metrics.
+
+**Loader report.** For each session tag with held-out GT attempts the report adds `gt_attempts` (held-out GT attempts per session tag) and `unmatched_gt` (per tag and device, attempts whose device has no flow in that session, usually a device-name mismatch). They appear as `held-out GT attempts in <tag>` and `unmatched GT in <tag>` lines in the report text.

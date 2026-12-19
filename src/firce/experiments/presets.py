@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from firce.experiments.split import SplitResult
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+RG3_TIMESTAMP_FORMAT = '%Y-%m-%d %H:%M:%S.%f'
 
 
 @dataclass(frozen=True)
@@ -75,7 +76,7 @@ PRESETS: dict[str, DatasetPreset] = {
         path='configs/rg3/sessions.toml',
         label_column='Label',
         held_out=DEFAULT_HELD_OUT,
-        timestamp_format='%Y-%m-%d %H:%M:%S.%f',
+        timestamp_format=RG3_TIMESTAMP_FORMAT,
         device_column='device_id',
         loader=_rg3_loader,
         splitter=_rg3_splitter,

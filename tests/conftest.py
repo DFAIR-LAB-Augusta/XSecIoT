@@ -140,6 +140,14 @@ def rg3_tree():
             )
             if split == 'pending':
                 continue
+            if split in ('known_eval', 'heldout_eval'):
+                logs_dir = root / 'active' / f'20261205T000000Z-{tag}' / 'logs'
+                logs_dir.mkdir(parents=True)
+                gt_rows = [dict(session_id=tag, target_ip='192.168.30.10', **row) for row in spec.get('gt', [])]
+                pd.DataFrame(
+                    gt_rows,
+                    columns=['session_id', 'device', 'target_ip', 'label', 'attempt', 'start_unix', 'end_unix'],
+                ).to_csv(logs_dir / f'camA_{tag}_GT.csv', index=False)
             rows = spec.get('rows', default_rows)
             flows_dir = root / 'sessions' / passive / 'flows'
             flows_dir.mkdir(parents=True)

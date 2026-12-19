@@ -1,5 +1,6 @@
 """Tests for the RG3 session loader."""
 
+import hashlib
 import json
 
 import pandas as pd
@@ -30,7 +31,7 @@ def test_load_maps_labels_and_columns(tmp_path, rg3_tree):
     tree = rg3_tree(tmp_path, [{'tag': 'tr', 'split': 'train'}])
     result = _load(tree)
     frame = result.frames['train']
-    assert list(frame.columns)[-3:] == list(ADDED_COLUMNS)
+    assert list(frame.columns)[-len(ADDED_COLUMNS) :] == list(ADDED_COLUMNS)
     assert list(frame.columns) == [*pd.read_csv(tree.flow_csv('tr')).columns, *ADDED_COLUMNS]
     assert list(frame['Label']) == ['Benign', 'HTTP_Flood', 'Slowloris']
     assert list(frame['device_id']) == ['camA', 'gateway', 'camA']
@@ -93,15 +94,34 @@ def test_counts_absent_pending_and_empty_splits(tmp_path, rg3_tree):
     assert len(result.frames['known_eval']) == 0
 
 
-def test_unlisted_session_never_opened(tmp_path, rg3_tree):
+def test_unlisted_session_never_opened(tmp_path, rg3_tree, monkeypatch):
     tree = rg3_tree(tmp_path, [{'tag': 'tr'}])
     stray = tree.root / 'sessions' / 'stray-session'
-    stray.mkdir()
-    stray.chmod(0)
-    try:
+    stray_flows = stray / 'flows'
+    stray_flows.mkdir(parents=True)
+    stray_csv = stray_flows / 'x_flow.csv'
+    stray_csv.write_text('a\n1\n')
+    (stray_flows / 'sha256.json').write_text(
+        json.dumps({'pcap': 'x', 'csv': hashlib.sha256(stray_csv.read_bytes()).hexdigest()})
+    )
+    opened = []
+    real_read_csv = pd.read_csv
+
+    def spy(path, *args, **kwargs):
+        opened.append(str(path))
+        return real_read_csv(path, *args, **kwargs)
+
+    monkeypatch.setattr(pd, 'read_csv', spy)
+    _load(tree)
+    assert opened
+    assert not any(str(stray) in p for p in opened)
+
+
+def test_summary_missing_hash_rejected(tmp_path, rg3_tree):
+    tree = rg3_tree(tmp_path, [{'tag': 'tr'}])
+    tree.summary_json('20261205T000000Z-tr').write_text(json.dumps({'inputs': {}}))
+    with pytest.raises(RG3LoadError, match=r'20261205T000000Z-tr.*inputs\.flow_csv\.sha256'):
         _load(tree)
-    finally:
-        stray.chmod(0o755)
 
 
 def test_nothing_written_under_data_root(tmp_path, rg3_tree):
@@ -183,4 +203,59 @@ def test_quarantine_row_is_kept_with_attempt_class(tmp_path, rg3_tree):
 def test_unknown_label_outside_vocabulary(tmp_path, rg3_tree):
     tree = rg3_tree(tmp_path, [{'tag': 'tr', 'rows': [_row('Made_Up_Attack')]}])
     with pytest.raises(RG3LoadError, match='vocabulary'):
+        _load(tree)
+
+
+def test_provenance_marks_supported_and_quarantine_rows(tmp_path, rg3_tree):
+    tree = rg3_tree(tmp_path, [{'tag': 'tr', 'split': 'train'}])
+    frame = _load(tree).frames['train']
+    assert list(frame['provenance']) == ['supported', 'supported', 'quarantine:no_service']
+    assert list(frame['Label']) == ['Benign', 'HTTP_Flood', 'Slowloris']
+
+
+def _gt(device='camA', label='HULK_HTTP_Flood', attempt=1, start=1000.0, end=1060.0):
+    return dict(device=device, label=label, attempt=attempt, start_unix=start, end_unix=end)
+
+
+def test_gt_read_from_active_folder_for_stream_sessions(tmp_path, rg3_tree):
+    gt = [_gt(), _gt(label='ARP_Spoof_Bidirectional_MITM', attempt=2), _gt(device='ghost', attempt=3)]
+    tree = rg3_tree(
+        tmp_path,
+        [
+            {'tag': 'tr', 'split': 'train'},
+            {'tag': 'ev', 'split': 'heldout_eval', 'rows': [_row('HULK_HTTP_Flood', '192.168.30.10', '8.8.8.8')]},
+        ],
+    )
+    # rg3_tree writes an empty GT file; replace it with attempts
+    (log,) = (tree.root / 'active').glob('*-ev/logs/*_GT.csv')
+    pd.DataFrame([dict(session_id='ev', target_ip='x', **g) for g in gt]).to_csv(log, index=False)
+    result = _load(tree)
+    assert list(result.gt.columns) == ['tag', 'device', 'label', 'attempt', 'start_unix', 'end_unix']
+    assert set(result.gt['tag']) == {'ev'}
+    assert len(result.gt) == 3
+    assert result.report.gt_attempts == {'ev': 3}
+    assert result.report.unmatched_gt == {'ev': {'ghost': 1}}
+    assert 'held-out GT attempts in ev: 3' in result.format_report()
+    assert 'GT' not in ''.join(result.frames['heldout_eval'].columns)
+
+
+def test_train_sessions_need_no_active_folder(tmp_path, rg3_tree):
+    tree = rg3_tree(tmp_path, [{'tag': 'tr', 'split': 'train'}])
+    assert not (tree.root / 'active').exists()
+    result = _load(tree)
+    assert result.gt.empty
+    assert result.report.gt_attempts == {}
+
+
+def test_stream_session_without_unique_active_folder(tmp_path, rg3_tree):
+    tree = rg3_tree(tmp_path, [{'tag': 'ev', 'split': 'heldout_eval', 'rows': [_row('HULK_HTTP_Flood')]}])
+    for folder in (tree.root / 'active').iterdir():
+        for child in sorted(folder.rglob('*'), reverse=True):
+            child.unlink() if child.is_file() else child.rmdir()
+        folder.rmdir()
+    with pytest.raises(RG3LoadError, match='active folder'):
+        _load(tree)
+    (tree.root / 'active' / '20261201T000000Z-ev' / 'logs').mkdir(parents=True)
+    (tree.root / 'active' / '20261202T000000Z-ev').mkdir()
+    with pytest.raises(RG3LoadError, match='found 2'):
         _load(tree)

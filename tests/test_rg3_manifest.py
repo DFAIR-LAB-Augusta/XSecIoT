@@ -59,6 +59,11 @@ def test_provisional_flag_and_default(tmp_path):
     assert [s.provisional for s in manifest.sessions] == [True, False]
 
 
+def test_non_bool_provisional_rejected(tmp_path):
+    with pytest.raises(ManifestError, match='provisional must be a bool'):
+        load_manifest(_write(tmp_path, HEADER + _session(extra='provisional = "yes"')))
+
+
 def test_pending_without_known_eval_is_allowed(tmp_path):
     body = HEADER + _session() + _session('b', split='pending', passive='p-b', review=None)
     manifest = load_manifest(_write(tmp_path, body))

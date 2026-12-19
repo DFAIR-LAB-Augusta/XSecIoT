@@ -56,7 +56,7 @@ def max_softmax_confidence(probas: np.ndarray) -> np.ndarray:
     return np.max(probas, axis=1)
 
 
-NOVELTY_RULES = ('confidence', 'conformal', 'combined')
+NOVELTY_RULES = ('confidence', 'conformal', 'combined', 'margin', 'entropy')
 
 
 def apply_novelty_rule(
@@ -69,6 +69,8 @@ def apply_novelty_rule(
         confidence: max softmax < tau (alpha is ignored).
         conformal: for all known classes c, p_c < alpha (tau is ignored).
         combined: both of the above, to reduce false "unknown" alerts from either signal alone.
+        margin: top-1 minus top-2 probability < tau (alpha is ignored).
+        entropy: normalised entropy H / ln(K) > tau, tau in [0, 1] (alpha is ignored).
 
     Args:
         rule: One of NOVELTY_RULES.
@@ -88,6 +90,10 @@ def apply_novelty_rule(
         raise ValueError(f'Unknown novelty rule {rule!r}; expected one of {NOVELTY_RULES}')
     if rule == 'confidence':
         return max_softmax_confidence(probas) < tau
+    if rule == 'margin':
+        return margin_confidence(probas) < tau
+    if rule == 'entropy':
+        return normalized_entropy(probas) > tau
     p_value_matrix = np.stack(list(all_class_p_values.values()), axis=1)
     all_classes_rejected = np.all(p_value_matrix < alpha, axis=1)
     if rule == 'conformal':
@@ -119,6 +125,14 @@ def entropy_confidence(probas: np.ndarray) -> np.ndarray:
     """Alternative confidence signal: Shannon entropy of the predicted probability distribution (nats)."""
     safe_probas = np.clip(probas, np.finfo(float).tiny, 1.0)
     return -np.sum(probas * np.log(safe_probas), axis=1)
+
+
+def normalized_entropy(probas: np.ndarray) -> np.ndarray:
+    """Shannon entropy divided by ln(K) for K probability columns: 1.0 for uniform, 0.0 for one-hot."""
+    n_classes = probas.shape[1]
+    if n_classes < 2:
+        return np.zeros(probas.shape[0])
+    return entropy_confidence(probas) / np.log(n_classes)
 
 
 def temperature_scaled_confidence(probas: np.ndarray, temperature: float) -> np.ndarray:

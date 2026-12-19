@@ -9,6 +9,8 @@ import pytest
 
 from firce.experiments.scoring import ScoredSplit
 from firce.experiments.study_a import (
+    _delay_metrics,
+    _recall_metrics,
     build_scores_frame,
     build_sessions,
     evaluate_seed,
@@ -17,7 +19,7 @@ from firce.experiments.study_a import (
     write_results,
 )
 from firce.novelty.decision_rules import NOVELTY_RULES
-from firce.novelty.thresholds import DEFAULT_FA_TARGETS
+from firce.novelty.thresholds import DEFAULT_FA_TARGETS, FA_MODES
 
 KNOWN = ['benign', 'dos']
 HELD_OUT = ['scan']
@@ -51,10 +53,322 @@ def fixture_rows():
 
 def test_study_a_one_row_per_rule_and_target(fixture_rows):
     _, _, rows = fixture_rows
-    assert [(r['rule'], r['target_fa']) for r in rows] == [(r, t) for r in NOVELTY_RULES for t in DEFAULT_FA_TARGETS]
+    assert [(r['rule'], r['target_fa'], r['fa_mode']) for r in rows] == [
+        (r, t, m) for r in NOVELTY_RULES for t in DEFAULT_FA_TARGETS for m in FA_MODES
+    ]
     for row in rows:
         assert abs(row['stream_known_fa'] - row['target_fa']) <= 0.03
         assert row['val_fa'] <= row['target_fa']
+        assert set(row['val_fa_by_class']) == set(KNOWN)
+        assert set(row['stream_known_fa_by_class']) == set(KNOWN)
+        assert row['fa_excluded_classes'] == []
+
+
+PINNED_METRICS = [
+    'tau',
+    'alpha',
+    'val_fa',
+    'stream_known_fa',
+    'unknown_precision',
+    'unknown_recall',
+    'unknown_f1',
+    'auroc',
+    'auprc',
+    'alert_burden',
+    'closed_macro_f1',
+    'n_attack_sessions',
+    'n_detected',
+    'median_delay_s',
+    'median_delay_flows',
+    'stable_fa_rate',
+]
+# Captured from base commit 68f6047 (before fa_mode existed) by running the fixture above against that
+# commit's code, one list per (rule, target_fa) in PINNED_METRICS order; compared to 1e-5.
+PRE_CHANGE_ROWS = {
+    ('confidence', 0.01): [
+        0.603859,
+        0.0,
+        0.01,
+        0.0095,
+        0.733645,
+        0.523333,
+        0.610895,
+        0.873752,
+        0.60359,
+        0.033968,
+        1.0,
+        2,
+        2,
+        60.0,
+        0.5,
+        0.0095,
+    ],
+    ('confidence', 0.05): [
+        0.620038,
+        0.0,
+        0.05,
+        0.052833,
+        0.346392,
+        0.56,
+        0.428025,
+        0.873752,
+        0.60359,
+        0.076984,
+        1.0,
+        2,
+        2,
+        60.0,
+        0.5,
+        0.052833,
+    ],
+    ('confidence', 0.1): [
+        0.639779,
+        0.0,
+        0.1,
+        0.111,
+        0.215548,
+        0.61,
+        0.318538,
+        0.873752,
+        0.60359,
+        0.134762,
+        1.0,
+        2,
+        2,
+        60.0,
+        0.5,
+        0.111,
+    ],
+    ('conformal', 0.01): [
+        1.0,
+        0.102763,
+        0.01,
+        0.0135,
+        0.276786,
+        0.103333,
+        0.150485,
+        0.954662,
+        0.349582,
+        0.017778,
+        1.0,
+        2,
+        2,
+        900.0,
+        7.5,
+        0.0135,
+    ],
+    ('conformal', 0.05): [
+        1.0,
+        0.231566,
+        0.05,
+        0.055,
+        0.366603,
+        0.636667,
+        0.465286,
+        0.954662,
+        0.349582,
+        0.082698,
+        1.0,
+        2,
+        2,
+        120.0,
+        1.0,
+        0.055,
+    ],
+    ('conformal', 0.1): [
+        1.0,
+        0.320339,
+        0.1,
+        0.1015,
+        0.330033,
+        1.0,
+        0.496278,
+        0.954662,
+        0.349582,
+        0.144286,
+        1.0,
+        2,
+        2,
+        0.0,
+        0.0,
+        0.1015,
+    ],
+    ('combined', 0.01): [
+        0.640369,
+        0.321429,
+        0.01,
+        0.008333,
+        0.785408,
+        0.61,
+        0.686679,
+        0.933128,
+        0.664994,
+        0.036984,
+        1.0,
+        2,
+        2,
+        60.0,
+        0.5,
+        0.008333,
+    ],
+    ('combined', 0.05): [
+        0.690985,
+        0.474859,
+        0.05,
+        0.051333,
+        0.413333,
+        0.723333,
+        0.526061,
+        0.933128,
+        0.664994,
+        0.083333,
+        1.0,
+        2,
+        2,
+        60.0,
+        0.5,
+        0.051333,
+    ],
+    ('combined', 0.1): [
+        0.728056,
+        0.565842,
+        0.1,
+        0.102833,
+        0.28588,
+        0.823333,
+        0.424399,
+        0.933128,
+        0.664994,
+        0.137143,
+        1.0,
+        2,
+        2,
+        60.0,
+        0.5,
+        0.102833,
+    ],
+    ('margin', 0.01): [
+        0.207717,
+        0.0,
+        0.01,
+        0.0095,
+        0.733645,
+        0.523333,
+        0.610895,
+        0.873752,
+        0.60359,
+        0.033968,
+        1.0,
+        2,
+        2,
+        60.0,
+        0.5,
+        0.0095,
+    ],
+    ('margin', 0.05): [
+        0.240075,
+        0.0,
+        0.05,
+        0.052833,
+        0.346392,
+        0.56,
+        0.428025,
+        0.873752,
+        0.60359,
+        0.076984,
+        1.0,
+        2,
+        2,
+        60.0,
+        0.5,
+        0.052833,
+    ],
+    ('margin', 0.1): [
+        0.279558,
+        0.0,
+        0.1,
+        0.111,
+        0.215548,
+        0.61,
+        0.318538,
+        0.873752,
+        0.60359,
+        0.134762,
+        1.0,
+        2,
+        2,
+        60.0,
+        0.5,
+        0.111,
+    ],
+    ('entropy', 0.01): [
+        0.968649,
+        0.0,
+        0.01,
+        0.0095,
+        0.733645,
+        0.523333,
+        0.610895,
+        0.873752,
+        0.60359,
+        0.033968,
+        1.0,
+        2,
+        2,
+        60.0,
+        0.5,
+        0.0095,
+    ],
+    ('entropy', 0.05): [
+        0.958015,
+        0.0,
+        0.05,
+        0.052833,
+        0.346392,
+        0.56,
+        0.428025,
+        0.873752,
+        0.60359,
+        0.076984,
+        1.0,
+        2,
+        2,
+        60.0,
+        0.5,
+        0.052833,
+    ],
+    ('entropy', 0.1): [
+        0.942866,
+        0.0,
+        0.1,
+        0.111,
+        0.215548,
+        0.61,
+        0.318538,
+        0.873752,
+        0.60359,
+        0.134762,
+        1.0,
+        2,
+        2,
+        60.0,
+        0.5,
+        0.111,
+    ],
+}
+
+
+def test_study_a_pooled_rows_equal_pre_change_rows(fixture_rows):
+    _, _, rows = fixture_rows
+    pooled = [r for r in rows if r['fa_mode'] == 'pooled']
+    assert len(pooled) == len(PRE_CHANGE_ROWS)
+    for row in pooled:
+        expected = PRE_CHANGE_ROWS[(row['rule'], row['target_fa'])]
+        for metric, want in zip(PINNED_METRICS, expected, strict=True):
+            if want is None:
+                assert row[metric] is None, (row['rule'], row['target_fa'], metric)
+            else:
+                assert row[metric] == pytest.approx(want, abs=1e-5), (row['rule'], row['target_fa'], metric)
 
 
 def test_study_a_closed_world_maps_argmax_to_class_names(fixture_rows):
@@ -120,7 +434,9 @@ def test_study_a_write_results_layout_and_roundtrip(tmp_path, fixture_rows):
     assert json.loads((out / 'config.json').read_text()) == {'seeds': [0, 1]}
     assert json.loads((out / 'seed_0' / 'metrics.json').read_text())[0]['rule'] == 'confidence'
     summary = pd.read_csv(out / 'summary.csv')
-    assert len(summary) == len(NOVELTY_RULES) * len(DEFAULT_FA_TARGETS)
+    assert len(summary) == len(NOVELTY_RULES) * len(DEFAULT_FA_TARGETS) * len(FA_MODES)
+    assert not {'val_fa_by_class_mean', 'fa_excluded_classes_mean'} & set(summary.columns)
+    assert 'fa_mode' in summary.columns
     assert {'auroc_mean', 'auroc_std', 'stream_known_fa_mean', 'median_delay_s_mean', 'n_seeds'} <= set(summary.columns)
     assert (summary['n_seeds'] == 2).all()
 
@@ -136,7 +452,7 @@ def test_study_a_make_run_id_format():
 
 
 def test_summarize_non_null_counts():
-    base = {'rule': 'r', 'target_fa': 0.05}
+    base = {'rule': 'r', 'target_fa': 0.05, 'fa_mode': 'pooled'}
     per_seed = {
         0: [{**base, 'median_delay_s': None, 'never_set': None}],
         1: [{**base, 'median_delay_s': 4.0, 'never_set': None}],
@@ -148,3 +464,116 @@ def test_summarize_non_null_counts():
     assert row['never_set_n'] == 0
     assert np.isnan(row['never_set_mean'])
     assert row['n_seeds'] == 3
+
+
+def _recall_stream(provenance):
+    # 100 big (detected) + 5 + 5 small (undetected) held-out rows, plus known rows
+    y_true = np.array(['benign'] * 20 + ['scan'] * 100 + ['probe'] * 5 + ['worm'] * 5)
+    n = y_true.size
+    probas = np.tile([0.9, 0.1], (n, 1))
+    return ScoredSplit(
+        probas=probas,
+        p_values={'benign': np.ones(n), 'dos': np.ones(n)},
+        y_true=y_true,
+        device=np.array(['d1'] * n),
+        timestamp=np.arange(n, dtype=float) * 60.0,
+        provenance=provenance,
+    )
+
+
+def test_study_a_macro_recall_is_not_dominated_by_large_class():
+    stream = _recall_stream(None)
+    flags = stream.y_true == 'scan'
+    metrics = _recall_metrics(flags, stream, ['scan', 'probe', 'worm'])
+    pooled = flags[np.isin(stream.y_true, ['scan', 'probe', 'worm'])].mean()
+    assert metrics['unknown_recall_macro'] == pytest.approx(1 / 3)
+    assert metrics['unknown_recall_macro'] < pooled
+    assert metrics['recall_basis'] == 'all'
+    assert metrics['unknown_recall_by_class']['scan'] == {'recall': 1.0, 'n': 100}
+
+
+def test_study_a_supported_recall_differs_from_all_when_only_quarantine_flagged():
+    provenance = np.array(['supported'] * 20 + ['quarantine:no_service'] * 100 + ['supported'] * 10)
+    stream = _recall_stream(provenance)
+    flags = stream.y_true == 'scan'
+    metrics = _recall_metrics(flags, stream, ['scan', 'probe', 'worm'])
+    assert metrics['recall_basis'] == 'supported'
+    assert metrics['unknown_recall_supported'] == 0.0
+    assert metrics['unknown_recall_macro'] == 0.0
+    assert metrics['unknown_recall_macro_all'] == pytest.approx(1 / 3)
+    assert 'scan' not in metrics['unknown_recall_by_class']
+    assert metrics['unknown_recall_by_provenance']['scan'] == {'quarantine:no_service': {'recall': 1.0, 'n': 100}}
+
+
+def test_study_a_summary_carries_macro_and_supported_recall():
+    provenance = np.array(['supported'] * 20 + ['quarantine:no_service'] * 100 + ['supported'] * 10)
+    stream = _recall_stream(provenance)
+    row = {
+        'rule': 'r',
+        'target_fa': 0.01,
+        'fa_mode': 'pooled',
+        **_recall_metrics(stream.y_true == 'scan', stream, ['scan', 'probe', 'worm']),
+    }
+    table = summarize({0: [row], 1: [row]})
+    for column in ('unknown_recall_macro', 'unknown_recall_macro_all', 'unknown_recall_supported'):
+        assert f'{column}_mean' in table.columns
+        assert f'{column}_std' in table.columns
+    assert 'recall_basis_mean' not in table.columns
+
+
+def _gt(rows):
+    return pd.DataFrame(rows, columns=['tag', 'device', 'label', 'attempt', 'start_unix', 'end_unix'])
+
+
+def _delay_row(stream, flags, gt_windows):
+    sessions = build_sessions(stream, HELD_OUT, lookback_s=1800, gt_windows=gt_windows)
+    return sessions, _delay_metrics(stream, np.asarray(flags, dtype=bool), sessions)
+
+
+def test_study_a_gt_change_point_precedes_first_flow():
+    stream = _timeline([0, 100, 700, 760, 5000], ['benign', 'benign', 'scan', 'scan', 'benign'])
+    gt = _gt([['t', 'd1', 'scan', 1, 600.0, 800.0]])
+    sessions, metrics = _delay_row(stream, [0, 0, 1, 1, 0], gt)
+    attacks = [s for s in sessions if s['session_type'] == 'attack']
+    assert [(s['change_point'], s['label']) for s in attacks] == [(600.0, 'scan')]
+    assert list(attacks[0]['index']) == [0, 1, 2, 3]
+    assert metrics['n_attack_sessions'] == 1
+    assert metrics['n_detected'] == 1
+    assert metrics['median_delay_s'] == 100.0
+    assert metrics['median_delay_flows'] == 0
+    assert metrics['detected_by_class'] == {'scan': {'sessions': 1, 'detected': 1}}
+
+
+def test_study_a_gt_attempt_without_flows_is_undetected():
+    stream = _timeline([0, 100, 5000], ['benign', 'benign', 'benign'])
+    gt = _gt([['t', 'd1', 'scan', 1, 4900.0, 5100.0], ['t', 'd1', 'scan', 2, 9000.0, 9100.0]])
+    _, metrics = _delay_row(stream, [0, 1, 1], gt)
+    assert metrics['n_attack_sessions'] == 2
+    assert metrics['n_attack_sessions_without_flows'] == 1
+    assert metrics['n_detected'] == 1
+    assert metrics['detected_by_class'] == {'scan': {'sessions': 2, 'detected': 1}}
+
+
+def test_study_a_known_class_gt_window_removes_stable_window():
+    times = list(range(0, 5400, 100))
+    stream = _timeline(times, ['benign'] * len(times))
+    plain = [s for s in build_sessions(stream, HELD_OUT, 1800) if s['session_type'] == 'stable']
+    gt = _gt([['t', 'd1', 'dos', 1, 2000.0, 2100.0]])
+    sessions = build_sessions(stream, HELD_OUT, 1800, gt_windows=gt)
+    assert [s for s in sessions if s['session_type'] == 'attack'] == []
+    stable = [s for s in sessions if s['session_type'] == 'stable']
+    assert len(plain) == 3
+    assert [int(s['index'][0]) for s in stable] == [0, 36]
+
+
+def test_study_a_sessions_without_gt_are_unchanged():
+    times = [0, 60, 600, 660, 10000, 10060, 12000]
+    stream = _timeline(times, ['benign', 'benign', 'scan', 'scan', 'scan', 'scan', 'benign'])
+    sessions = build_sessions(stream, HELD_OUT, lookback_s=1800)
+    assert [(s['session_type'], s['change_point'], list(map(int, s['index']))) for s in sessions] == [
+        ('attack', 600.0, [0, 1, 2, 3]),
+        ('attack', 10000.0, [4, 5]),
+        ('stable', None, [6]),
+    ]
+    assert all('label' not in s for s in sessions)
+    assert _delay_metrics(stream, np.zeros(7, dtype=bool), sessions)['detected_by_class'] == {}
