@@ -42,7 +42,7 @@ Current assignment: known-train-03 and -04 are `train`; known-train-05 is `calib
 
 **Hash check.** The review's `summary.json` `inputs.flow_csv.sha256` must equal the `csv` hash in the session's `sha256.json`. A mismatch, a row-count mismatch, or any key column (`src_ip`, `src_port`, `dst_ip`, `dst_port`, `protocol`, `timestamp`) differing between the flow CSV and `flow_labels.csv` stops the load.
 
-**Switching calibration to known-calib-01** (collected after about 23:50 UTC 2026-12-19):
+**Switching calibration to known-calib-01** (capture ends about 23:30 UTC 2026-12-19; ready after about 20 minutes of processing, about 23:50 UTC):
 
 1. Add a `[[session]]` for `known-calib-01` with `split = "calibration"`, its `passive` folder and its `review` folder (no `provisional`).
 2. Change known-train-05 to `split = "train"` and drop `provisional = true`, so train is 03 + 04 + 05.
@@ -54,8 +54,8 @@ Current assignment: known-train-03 and -04 are `train`; known-train-05 is `calib
 - `quarantine:*` rows take the attack class named in their `attempt_key` (`<...>:<class>:<...>`); a malformed key stops the load.
 - Dropped and reported per session in the loader report: `ambiguous`, `review:*`, `unattributed_attacker`, and `Config_Tamper_*` (excluded from Direction 3, see #194).
 - Any other label must be a canonical class from `firce.classes`; an unknown label stops the load.
-- Sparse classes (a few flows, e.g. C2_Beacon, Exfil_Sim, Hydra_HTTP) are kept.
-- Classes with zero flows in the loaded sessions are reported as absent: both ARP classes (`ARP_Spoof_Gateway_MITM`, `ARP_Spoof_Bidirectional_MITM`) and `Hydra_Telnet_Mirai_Creds`.
+- Sparse classes (a few flows, e.g. C2_Beacon, Exfil_Sim, Hydra_HTTP_Default_Creds) are kept.
+- Classes with zero flows in the loaded sessions are reported as absent: only the two ARP classes (`ARP_Spoof_Gateway_MITM`, `ARP_Spoof_Bidirectional_MITM`), because ARP is not IP. `Hydra_Telnet_Mirai_Creds` is present in heldout-eval-01 (207 flows in the interim run) only as `quarantine:no_service` connection attempts relabelled to their attempt class; the same rule makes HTTP-type classes large (e.g. train `HTTP_Flood` is about 445k flows, mostly unanswered attempts against devices without HTTP).
 - Held-out classes (`HULK_HTTP_Flood`, `Banner_Grab_HTTP`, `Hydra_Telnet_Mirai_Creds`, `HTTP_Fuzz`, `C2_DNS_Beacon`, `DNS_Tunnel_Exfil`, `MDNS_Reflection`, `ARP_Spoof_Bidirectional_MITM`) are refused in train and calibration sessions: finding one stops the load.
 - Only the 82 flow-CSV columns plus `Label`, `device_id` and `session_id` reach the frame; review columns (`attempt_key`, `proposed_label`) are not carried over.
 
