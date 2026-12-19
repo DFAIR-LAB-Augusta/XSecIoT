@@ -126,7 +126,7 @@ def test_splitter_maps_sessions(rg3_setup):
     assert set(split.stream['Label']) == {'Benign', 'HULK_HTTP_Flood'}
     assert list(split.gt_windows['tag']) == ['he']
     for frame in (split.train, split.val, split.stream):
-        assert not (set(GT_COLUMNS) - {'label'}) & set(frame.columns)
+        assert not set(GT_COLUMNS) & set(frame.columns)
 
 
 def test_splitter_without_stream_sessions_has_no_gt_windows(tmp_path, rg3_tree):
