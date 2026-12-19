@@ -204,3 +204,26 @@ def test_fa_mode_rejects_missing_labels_and_unknown_mode(known_class_splits):
             select_thresholds('confidence', probas_val, p_val, 0.05, mode)
     with pytest.raises(ValueError, match='bogus'):
         select_thresholds('confidence', probas_val, p_val, 0.05, 'bogus')
+
+
+def test_combined_class_balanced_pooled_achieved_fa_can_exceed_target():
+    # Classes the combined rule flags rarely (tiny shift) are small; the large classes flag often, so the class mean
+    # sits at target while the pooled achieved_fa, which weights by rows, is far above it.
+    target = 0.1
+    rng = np.random.default_rng(3)
+    sizes = {'quiet_a': 400, 'quiet_b': 400, 'loud_a': 3000, 'loud_b': 3000}
+    y_val = np.concatenate([np.full(n, name) for name, n in sizes.items()])
+    loud = np.isin(y_val, ['loud_a', 'loud_b'])
+    n = y_val.shape[0]
+    conf_top = np.where(loud, rng.uniform(0.3, 0.8, n), rng.uniform(0.9, 1.0, n))
+    probas = np.stack([conf_top, (1.0 - conf_top) * 0.6, (1.0 - conf_top) * 0.4], axis=1)
+    p_values = {c: np.where(loud, rng.uniform(0.0, 0.5, n), rng.uniform(0.5, 1.0, n)) for c in range(N_CLASSES)}
+
+    selected = select_thresholds('combined', probas, p_values, target, 'class_balanced', y_val)
+    flags = apply_novelty_rule('combined', probas, p_values, selected['tau'], selected['alpha'])
+    class_rates = [float(np.mean(flags[y_val == c])) for c in sizes]
+
+    assert float(np.mean(class_rates)) <= target
+    assert selected['excluded_classes'] == []
+    assert selected['achieved_fa'] == float(np.mean(flags))
+    assert selected['achieved_fa'] > target
