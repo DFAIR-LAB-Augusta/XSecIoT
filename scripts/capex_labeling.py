@@ -1,3 +1,5 @@
+"""Legacy CAPEX window labeler for naive-local flow timestamps; RG3 captures use review flow_labels.csv (#174)."""
+
 import argparse
 import os
 import sys

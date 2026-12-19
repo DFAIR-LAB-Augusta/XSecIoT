@@ -1,5 +1,10 @@
 # CAPEX window labeling
 
+> **Legacy.** This labeler handles only the older CAPEX format: naive local `%Y-%m-%d %H:%M:%S` flow
+> timestamps plus `data/logs/*_GT.csv`. RG3 captures (`datasets/RG3/`) use ISO-8601 UTC timestamps and come
+> with proposed per-flow labels from CAPEX's `rg3_reconcile.py` (`review/*/flow_labels.csv`). Use the RG3
+> loader for those, not this script (#174).
+
 `make capex-label` runs `scripts/capex_labeling.py`. It labels a CICFlowMeter flow CSV with `MC_Label` and
 `MC_Partial` by joining CAPEX ground-truth attack windows on time overlap and target IP. Flows that match no
 window are `Benign`.
