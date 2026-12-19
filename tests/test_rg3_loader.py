@@ -1,5 +1,6 @@
 """Tests for the RG3 session loader."""
 
+import hashlib
 import json
 
 import pandas as pd
@@ -96,8 +97,13 @@ def test_counts_absent_pending_and_empty_splits(tmp_path, rg3_tree):
 def test_unlisted_session_never_opened(tmp_path, rg3_tree, monkeypatch):
     tree = rg3_tree(tmp_path, [{'tag': 'tr'}])
     stray = tree.root / 'sessions' / 'stray-session'
-    stray.mkdir()
-    (stray / 'x_flow.csv').write_text('a\n1\n')
+    stray_flows = stray / 'flows'
+    stray_flows.mkdir(parents=True)
+    stray_csv = stray_flows / 'x_flow.csv'
+    stray_csv.write_text('a\n1\n')
+    (stray_flows / 'sha256.json').write_text(
+        json.dumps({'pcap': 'x', 'csv': hashlib.sha256(stray_csv.read_bytes()).hexdigest()})
+    )
     opened = []
     real_read_csv = pd.read_csv
 
