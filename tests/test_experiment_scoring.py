@@ -109,3 +109,27 @@ def test_experiment_scoring_score_frame_shapes(flows, tmp_path):
     assert scored.y_true.shape == scored.device.shape == scored.timestamp.shape == (n,)
     assert HELD_OUT in set(scored.y_true)
     assert np.array_equal(scored.device, result.stream['device_id'].to_numpy())
+
+
+def test_experiment_scoring_provenance_never_reaches_the_model(flows, tmp_path):
+    frame = flows.assign(provenance=np.where(np.arange(len(flows)) % 2, 'supported', 'quarantine:no_service'))
+    result = split_device_time_blocks(frame, PRESET, seed=0, block_minutes=120)
+    runtime = build_runtime(result.train.drop(columns='provenance'), PRESET, tmp_path, seed=0, model_variant='dt')
+    with_column = score_frame(runtime, result.stream, PRESET)
+    without = score_frame(runtime, result.stream.drop(columns='provenance'), PRESET)
+    assert with_column.features.shape == without.features.shape
+    assert np.array_equal(with_column.features, without.features)
+    assert np.array_equal(with_column.probas, without.probas)
+    assert without.provenance is None
+    assert np.array_equal(with_column.provenance, result.stream['provenance'].to_numpy())
+
+
+def test_experiment_scoring_driver_train_csv_has_no_provenance(flows, tmp_path):
+    from firce.experiments.driver import run_experiment
+
+    csv = tmp_path / 'flows.csv'
+    flows.assign(provenance='supported').to_csv(csv, index=False)
+    preset = DatasetPreset('toy', str(csv), 'Label', (HELD_OUT,), '%d-%m-%Y %H:%M', 'device_id')
+    run_dir = run_experiment(preset, [0], tmp_path / 'out', model_variant='dt')
+    train_csv = next(run_dir.glob('seed_0/work/CETrain/train.csv'))
+    assert 'provenance' not in pd.read_csv(train_csv, nrows=1).columns

@@ -170,7 +170,15 @@ def run_experiment(
         )
         val_strategies[seed] = split.val_strategy
         seed_dir = run_dir / f'seed_{seed}'
-        runtime = build_runtime(split.train, preset, seed_dir / 'work', seed, model_variant, ce_type, use_mlp)
+        runtime = build_runtime(
+            split.train.drop(columns='provenance', errors='ignore'),
+            preset,
+            seed_dir / 'work',
+            seed,
+            model_variant,
+            ce_type,
+            use_mlp,
+        )
         val = score_frame(runtime, split.val, preset)
         stream = score_frame(runtime, split.stream, preset)
         names = class_names_of(runtime)

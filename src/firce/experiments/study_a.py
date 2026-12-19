@@ -114,6 +114,59 @@ def _rates_by_class(flags: np.ndarray, y_true: np.ndarray) -> dict[str, float]:
     return {str(c): float(np.mean(flags[y_true == c])) for c in np.unique(y_true)}
 
 
+def _recall_by_class(
+    flags: np.ndarray, y_true: np.ndarray, held_out: Collection[str]
+) -> dict[str, dict[str, float | int]]:
+    out: dict[str, dict[str, float | int]] = {}
+    for cls in held_out:
+        mask = y_true == cls
+        if mask.any():
+            out[str(cls)] = {'recall': float(np.mean(flags[mask])), 'n': int(mask.sum())}
+    return out
+
+
+def _macro(by_class: dict[str, dict[str, float | int]]) -> float | None:
+    return float(np.mean([v['recall'] for v in by_class.values()])) if by_class else None
+
+
+def _recall_metrics(flags: np.ndarray, stream: ScoredSplit, held_out: Collection[str]) -> dict[str, Any]:
+    """Per-class, macro and provenance-split unknown recall; the headline uses supported rows when provenance exists."""
+    y_true = stream.y_true
+    by_class_all = _recall_by_class(flags, y_true, held_out)
+    metrics: dict[str, Any] = {
+        'unknown_recall_by_class_all': by_class_all,
+        'unknown_recall_macro_all': _macro(by_class_all),
+    }
+    if stream.provenance is None:
+        metrics.update(
+            unknown_recall_by_class=by_class_all,
+            unknown_recall_macro=_macro(by_class_all),
+            unknown_recall_by_provenance={},
+            unknown_recall_supported=None,
+            recall_basis='all',
+        )
+        return metrics
+    supported = stream.provenance == 'supported'
+    by_provenance: dict[str, dict[str, dict[str, float | int]]] = {}
+    for cls in held_out:
+        per_class = {}
+        for prov in np.unique(stream.provenance[y_true == cls]):
+            mask = (y_true == cls) & (stream.provenance == prov)
+            per_class[str(prov)] = {'recall': float(np.mean(flags[mask])), 'n': int(mask.sum())}
+        if per_class:
+            by_provenance[str(cls)] = per_class
+    by_class = _recall_by_class(flags[supported], y_true[supported], held_out)
+    held = np.isin(y_true, list(held_out)) & supported
+    metrics.update(
+        unknown_recall_by_class=by_class,
+        unknown_recall_macro=_macro(by_class),
+        unknown_recall_by_provenance=by_provenance,
+        unknown_recall_supported=float(np.mean(flags[held])) if held.any() else None,
+        recall_basis='supported',
+    )
+    return metrics
+
+
 def _median(values: list[float]) -> float | None:
     return float(np.median(values)) if values else None
 
@@ -205,6 +258,7 @@ def evaluate_seed(
                     'unknown_precision': open_world['precision'],
                     'unknown_recall': open_world['recall'],
                     'unknown_f1': open_world['f1'],
+                    **_recall_metrics(flags, stream, held_out),
                     'auroc': open_world['auroc'],
                     'auprc': open_world['auprc'],
                     'alert_burden': open_world['alert_burden'],
@@ -235,7 +289,7 @@ def summarize(per_seed: dict[int, list[dict[str, Any]]]) -> pd.DataFrame:
     metrics = [
         c
         for c in table.columns
-        if c not in _KEY_COLUMNS and not table[c].map(lambda v: isinstance(v, (dict, list))).any()
+        if c not in _KEY_COLUMNS and not table[c].map(lambda v: isinstance(v, (dict, list, str))).any()
     ]
     table[metrics] = table[metrics].apply(pd.to_numeric)
     grouped = table.groupby(list(_KEY_COLUMNS), sort=False)[metrics].agg(['mean', 'std'])

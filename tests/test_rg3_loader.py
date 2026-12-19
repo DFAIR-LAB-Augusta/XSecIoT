@@ -30,7 +30,7 @@ def test_load_maps_labels_and_columns(tmp_path, rg3_tree):
     tree = rg3_tree(tmp_path, [{'tag': 'tr', 'split': 'train'}])
     result = _load(tree)
     frame = result.frames['train']
-    assert list(frame.columns)[-3:] == list(ADDED_COLUMNS)
+    assert list(frame.columns)[-len(ADDED_COLUMNS) :] == list(ADDED_COLUMNS)
     assert list(frame.columns) == [*pd.read_csv(tree.flow_csv('tr')).columns, *ADDED_COLUMNS]
     assert list(frame['Label']) == ['Benign', 'HTTP_Flood', 'Slowloris']
     assert list(frame['device_id']) == ['camA', 'gateway', 'camA']
@@ -184,3 +184,10 @@ def test_unknown_label_outside_vocabulary(tmp_path, rg3_tree):
     tree = rg3_tree(tmp_path, [{'tag': 'tr', 'rows': [_row('Made_Up_Attack')]}])
     with pytest.raises(RG3LoadError, match='vocabulary'):
         _load(tree)
+
+
+def test_provenance_marks_supported_and_quarantine_rows(tmp_path, rg3_tree):
+    tree = rg3_tree(tmp_path, [{'tag': 'tr', 'split': 'train'}])
+    frame = _load(tree).frames['train']
+    assert list(frame['provenance']) == ['supported', 'supported', 'quarantine:no_service']
+    assert list(frame['Label']) == ['Benign', 'HTTP_Flood', 'Slowloris']

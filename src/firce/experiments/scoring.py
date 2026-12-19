@@ -38,6 +38,7 @@ class ScoredSplit:
     device: np.ndarray
     timestamp: np.ndarray
     features: np.ndarray | None = None
+    provenance: np.ndarray | None = None
 
 
 @contextmanager
@@ -108,9 +109,10 @@ def score_frame(runtime: SimulationRuntime, df: pd.DataFrame, preset: DatasetPre
         preset: Dataset preset naming the label, device and timestamp columns.
 
     Returns:
-        Probabilities, per-class p-values, canonical labels, device, epoch-second timestamps and the monitor feature matrix.
+        Probabilities, per-class p-values, canonical labels, device, epoch-second timestamps, the monitor feature matrix and row-aligned provenance (None when absent).
     """
     frame = derive_mc_label(df, preset.label_column, drop_held_out=False).reset_index(drop=True)
+    provenance = frame.pop('provenance').to_numpy() if 'provenance' in frame.columns else None
     device = frame[preset.device_column].to_numpy()
     parsed = pd.to_datetime(frame['timestamp'], format=preset.timestamp_format)
     timestamp = (parsed - pd.Timestamp(0)).dt.total_seconds().to_numpy()
@@ -122,5 +124,11 @@ def score_frame(runtime: SimulationRuntime, df: pd.DataFrame, preset: DatasetPre
     probas = model.predict_proba(x_monitor)
     p_values = compute_all_class_p_values(model, runtime.monitor.calibration_scores, x_monitor)
     return ScoredSplit(
-        probas=probas, p_values=p_values, y_true=y_true, device=device, timestamp=timestamp, features=x_monitor
+        probas=probas,
+        p_values=p_values,
+        y_true=y_true,
+        device=device,
+        timestamp=timestamp,
+        features=x_monitor,
+        provenance=provenance,
     )

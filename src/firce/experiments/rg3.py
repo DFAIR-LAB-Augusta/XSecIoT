@@ -26,7 +26,7 @@ RG3_TIMESTAMP_FORMAT = '%Y-%m-%d %H:%M:%S.%f'
 LOADED_SPLITS = ('train', 'calibration', 'known_eval', 'heldout_eval')
 KEY_COLUMNS = ('src_ip', 'src_port', 'dst_ip', 'dst_port', 'protocol', 'timestamp')
 LABEL_COLUMNS = ('flow_row', *KEY_COLUMNS, 'proposed_label', 'attempt_key')
-ADDED_COLUMNS = ('Label', 'device_id', 'session_id')
+ADDED_COLUMNS = ('Label', 'device_id', 'session_id', 'provenance')
 
 
 class RG3LoadError(ValueError):
@@ -150,6 +150,7 @@ def _read_session(data_root: Path, entry: SessionEntry, devices: DeviceMap) -> t
         if leaked:
             raise RG3LoadError(f'{tag}: held-out classes {leaked} appear in {entry.split} session')
 
+    proposed_kept = original[keep].reset_index(drop=True)
     frame = flows[keep].reset_index(drop=True)
     frame['Label'] = mapped[keep].to_numpy()
     stamps = pd.to_datetime(frame['timestamp'], format='ISO8601', utc=True).dt.tz_localize(None)
@@ -158,6 +159,7 @@ def _read_session(data_root: Path, entry: SessionEntry, devices: DeviceMap) -> t
     lookup = {(s, d): devices.device_for(s, d) for s, d in zip(pairs['src_ip'], pairs['dst_ip'], strict=True)}
     frame['device_id'] = [lookup[p] for p in zip(frame['src_ip'], frame['dst_ip'], strict=True)]
     frame['session_id'] = tag
+    frame['provenance'] = proposed_kept.where(proposed_kept.str.startswith('quarantine:'), 'supported')
     return frame, dropped
 
 

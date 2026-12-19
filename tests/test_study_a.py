@@ -9,6 +9,7 @@ import pytest
 
 from firce.experiments.scoring import ScoredSplit
 from firce.experiments.study_a import (
+    _recall_metrics,
     build_scores_frame,
     build_sessions,
     evaluate_seed,
@@ -462,3 +463,58 @@ def test_summarize_non_null_counts():
     assert row['never_set_n'] == 0
     assert np.isnan(row['never_set_mean'])
     assert row['n_seeds'] == 3
+
+
+def _recall_stream(provenance):
+    # 100 big (detected) + 5 + 5 small (undetected) held-out rows, plus known rows
+    y_true = np.array(['benign'] * 20 + ['scan'] * 100 + ['probe'] * 5 + ['worm'] * 5)
+    n = y_true.size
+    probas = np.tile([0.9, 0.1], (n, 1))
+    return ScoredSplit(
+        probas=probas,
+        p_values={'benign': np.ones(n), 'dos': np.ones(n)},
+        y_true=y_true,
+        device=np.array(['d1'] * n),
+        timestamp=np.arange(n, dtype=float) * 60.0,
+        provenance=provenance,
+    )
+
+
+def test_study_a_macro_recall_is_not_dominated_by_large_class():
+    stream = _recall_stream(None)
+    flags = stream.y_true == 'scan'
+    metrics = _recall_metrics(flags, stream, ['scan', 'probe', 'worm'])
+    pooled = flags[np.isin(stream.y_true, ['scan', 'probe', 'worm'])].mean()
+    assert metrics['unknown_recall_macro'] == pytest.approx(1 / 3)
+    assert metrics['unknown_recall_macro'] < pooled
+    assert metrics['recall_basis'] == 'all'
+    assert metrics['unknown_recall_by_class']['scan'] == {'recall': 1.0, 'n': 100}
+
+
+def test_study_a_supported_recall_differs_from_all_when_only_quarantine_flagged():
+    provenance = np.array(['supported'] * 20 + ['quarantine:no_service'] * 100 + ['supported'] * 10)
+    stream = _recall_stream(provenance)
+    flags = stream.y_true == 'scan'
+    metrics = _recall_metrics(flags, stream, ['scan', 'probe', 'worm'])
+    assert metrics['recall_basis'] == 'supported'
+    assert metrics['unknown_recall_supported'] == 0.0
+    assert metrics['unknown_recall_macro'] == 0.0
+    assert metrics['unknown_recall_macro_all'] == pytest.approx(1 / 3)
+    assert 'scan' not in metrics['unknown_recall_by_class']
+    assert metrics['unknown_recall_by_provenance']['scan'] == {'quarantine:no_service': {'recall': 1.0, 'n': 100}}
+
+
+def test_study_a_summary_carries_macro_and_supported_recall():
+    provenance = np.array(['supported'] * 20 + ['quarantine:no_service'] * 100 + ['supported'] * 10)
+    stream = _recall_stream(provenance)
+    row = {
+        'rule': 'r',
+        'target_fa': 0.01,
+        'fa_mode': 'pooled',
+        **_recall_metrics(stream.y_true == 'scan', stream, ['scan', 'probe', 'worm']),
+    }
+    table = summarize({0: [row], 1: [row]})
+    for column in ('unknown_recall_macro', 'unknown_recall_macro_all', 'unknown_recall_supported'):
+        assert f'{column}_mean' in table.columns
+        assert f'{column}_std' in table.columns
+    assert 'recall_basis_mean' not in table.columns
