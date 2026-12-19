@@ -146,6 +146,8 @@ datasets/UNSW_NB15/NF-UNSW-NB15-v3.csv
 datasets/CEFlows/*
 datasets/CEFlows2/*
 datasets/CETrain/*
+datasets/RG3/
+datasets/RG3_derived/
 drift_chunks/*
 *.pkl
 *.gz

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
+import sys
 
 from pathlib import Path
 
@@ -50,6 +52,15 @@ def main(argv: list[str] | None = None) -> None:
         llm_backend_type=args.noveltyLlmBackendType,
         llm_model_path=args.noveltyLlmModelPath,
     )
+    config = json.loads((run_dir / 'config.json').read_text())
+    if config.get('provisional'):
+        print(
+            f'WARNING: provisional manifest assignment ({", ".join(config["provisional_sessions"])}); '
+            'results are not final',
+            file=sys.stderr,
+        )
+    for line in config.get('loader_report_lines', []):
+        print(line, file=sys.stderr)
     print(run_dir)
 
 
