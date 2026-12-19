@@ -259,3 +259,11 @@ def test_stream_session_without_unique_active_folder(tmp_path, rg3_tree):
     (tree.root / 'active' / '20261202T000000Z-ev').mkdir()
     with pytest.raises(RG3LoadError, match='found 2'):
         _load(tree)
+
+
+def test_stream_session_without_gt_file_names_session_and_file(tmp_path, rg3_tree):
+    tree = rg3_tree(tmp_path, [{'tag': 'ev', 'split': 'heldout_eval', 'rows': [_row('HULK_HTTP_Flood')]}])
+    (log,) = (tree.root / 'active').glob('*-ev/logs/*_GT.csv')
+    log.unlink()
+    with pytest.raises(RG3LoadError, match=r'ev: no \*_GT\.csv'):
+        _load(tree)

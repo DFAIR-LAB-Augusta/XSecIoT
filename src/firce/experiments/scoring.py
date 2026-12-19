@@ -27,6 +27,9 @@ if TYPE_CHECKING:
     from firce.experiments.presets import DatasetPreset
     from firce.runtime.sim_types import SimulationRuntime
 
+SESSION_PRESETS = frozenset({'rg3'})
+"""Presets whose `session_id` column names a held-out session; elsewhere it is a per-flow id and stays a feature column."""
+
 
 @dataclass(frozen=True)
 class ScoredSplit:
@@ -39,6 +42,7 @@ class ScoredSplit:
     timestamp: np.ndarray
     features: np.ndarray | None = None
     provenance: np.ndarray | None = None
+    session_id: np.ndarray | None = None
 
 
 @contextmanager
@@ -109,10 +113,12 @@ def score_frame(runtime: SimulationRuntime, df: pd.DataFrame, preset: DatasetPre
         preset: Dataset preset naming the label, device and timestamp columns.
 
     Returns:
-        Probabilities, per-class p-values, canonical labels, device, epoch-second timestamps, the monitor feature matrix and row-aligned provenance (None when absent).
+        Probabilities, per-class p-values, canonical labels, device, epoch-second timestamps, the monitor feature matrix and row-aligned provenance and session ids (None when absent).
     """
     frame = derive_mc_label(df, preset.label_column, drop_held_out=False).reset_index(drop=True)
     provenance = frame.pop('provenance').to_numpy() if 'provenance' in frame.columns else None
+    has_sessions = preset.name in SESSION_PRESETS and 'session_id' in frame.columns
+    session_id = frame.pop('session_id').to_numpy() if has_sessions else None
     device = frame[preset.device_column].to_numpy()
     parsed = pd.to_datetime(frame['timestamp'], format=preset.timestamp_format)
     timestamp = (parsed - pd.Timestamp(0)).dt.total_seconds().to_numpy()
@@ -131,4 +137,5 @@ def score_frame(runtime: SimulationRuntime, df: pd.DataFrame, preset: DatasetPre
         timestamp=timestamp,
         features=x_monitor,
         provenance=provenance,
+        session_id=session_id,
     )

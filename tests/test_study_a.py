@@ -15,6 +15,7 @@ from firce.experiments.study_a import (
     build_sessions,
     evaluate_seed,
     make_run_id,
+    novelty_scores,
     summarize,
     write_results,
 )
@@ -466,6 +467,44 @@ def test_summarize_non_null_counts():
     assert row['n_seeds'] == 3
 
 
+def _session_tables(sessions):
+    keys = {'rule': 'confidence', 'target_fa': 0.05, 'fa_mode': 'pooled'}
+    pooled = {0: [{**keys, 'alert_burden': 0.1}], 1: [{**keys, 'alert_burden': 0.3}]}
+    values = {(0, 'a'): 0.1, (0, 'b'): 0.3, (1, 'a'): 0.5, (1, 'b'): 0.9}
+    table = pd.DataFrame([
+        {'seed': seed, 'session_id': sid, **keys, 'alert_burden': value}
+        for (seed, sid), value in values.items()
+        if sid in sessions
+    ])
+    return pooled, table
+
+
+def test_summarize_session_std_is_std_of_session_seed_means():
+    pooled, table = _session_tables({'a', 'b'})
+    row = summarize(pooled, table).iloc[0]
+    # session means over seeds: a = 0.3, b = 0.6
+    assert row['alert_burden_session_std'] == pytest.approx(np.std([0.3, 0.6], ddof=1))
+    assert row['alert_burden_std'] == pytest.approx(np.std([0.1, 0.3], ddof=1))
+    assert row['alert_burden_mean'] == pytest.approx(0.2)
+    assert row['n_sessions'] == 2
+    assert row['n_seeds'] == 2
+
+
+def test_summarize_one_session_has_empty_session_std():
+    pooled, table = _session_tables({'a'})
+    row = summarize(pooled, table).iloc[0]
+    assert np.isnan(row['alert_burden_session_std'])
+    assert row['n_sessions'] == 1
+    assert row['alert_burden_std'] == pytest.approx(np.std([0.1, 0.3], ddof=1))
+
+
+def test_summarize_without_sessions_has_no_session_columns():
+    pooled, _ = _session_tables({'a'})
+    assert not {c for c in summarize(pooled).columns if c.endswith('_session_std')} | {'n_sessions'} & set(
+        summarize(pooled).columns
+    )
+
+
 def _recall_stream(provenance):
     # 100 big (detected) + 5 + 5 small (undetected) held-out rows, plus known rows
     y_true = np.array(['benign'] * 20 + ['scan'] * 100 + ['probe'] * 5 + ['worm'] * 5)
@@ -577,3 +616,17 @@ def test_study_a_sessions_without_gt_are_unchanged():
     ]
     assert all('label' not in s for s in sessions)
     assert _delay_metrics(stream, np.zeros(7, dtype=bool), sessions)['detected_by_class'] == {}
+
+
+@pytest.mark.parametrize('rule', ['margin', 'entropy'])
+def test_novelty_scores_flat_softmax_is_more_novel_than_peaked(rule):
+    probas = np.array([[0.98, 0.01, 0.01], [0.40, 0.35, 0.25]])
+    split = ScoredSplit(
+        probas=probas,
+        p_values={},
+        y_true=np.array(['a', 'a']),
+        device=np.array(['d1', 'd1']),
+        timestamp=np.array([0.0, 1.0]),
+    )
+    scores = novelty_scores(rule, split)
+    assert scores[1] > scores[0]

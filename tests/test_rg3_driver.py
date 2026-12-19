@@ -6,12 +6,13 @@ import re
 import subprocess
 import sys
 
+import pandas as pd
 import pytest
 
 from firce.experiments.__main__ import build_parser
 from firce.experiments.driver import run_experiment
 from firce.experiments.presets import PRESETS, REPO_ROOT
-from firce.experiments.rg3 import RG3_TIMESTAMP_FORMAT
+from firce.experiments.rg3 import GT_COLUMNS, RG3_TIMESTAMP_FORMAT, split_rg3_sessions
 
 
 def _rows(labels, start_minute=0, bare_first=False):
@@ -62,6 +63,50 @@ def rg3_setup(tmp_path, rg3_tree):
     return tree, manifest, dataclasses.replace(preset, path=str(manifest))
 
 
+@pytest.fixture
+def rg3_two_session_setup(tmp_path, rg3_tree):
+    mix = ['Benign', 'TCP_SYN_Flood'] * 30
+    stream_mix = ['Benign', 'HULK_HTTP_Flood'] * 10
+    sessions = [
+        {'tag': 'tr', 'split': 'train', 'rows': _rows(mix, 0, bare_first=True)},
+        {'tag': 'cal', 'split': 'calibration', 'rows': _rows(mix, 10), 'provisional': True},
+        {
+            'tag': 'he1',
+            'split': 'heldout_eval',
+            'rows': _rows(stream_mix, 30),
+            'gt': [
+                dict(device='camA', label='HULK_HTTP_Flood', attempt=1, start_unix=1796495400.0, end_unix=1796495430.0)
+            ],
+        },
+        {
+            'tag': 'he2',
+            'split': 'heldout_eval',
+            'rows': _rows(stream_mix, 40),
+            'gt': [
+                dict(device='camA', label='HULK_HTTP_Flood', attempt=1, start_unix=1796496000.0, end_unix=1796496030.0)
+            ],
+        },
+    ]
+    tree = rg3_tree(tmp_path / 'data', sessions)
+    manifest = tmp_path / 'sessions.toml'
+    _write_manifest(manifest, tree, sessions)
+    return dataclasses.replace(PRESETS['rg3'], path=str(manifest))
+
+
+def test_run_experiment_two_sessions_writes_per_session(tmp_path, rg3_two_session_setup):
+    run_dir = run_experiment(rg3_two_session_setup, [0, 1], tmp_path / 'out')
+    per_session = pd.read_csv(run_dir / 'per_session.csv')
+    assert list(per_session.columns[:5]) == ['seed', 'session_id', 'rule', 'target_fa', 'fa_mode']
+    assert {'stream_known_fa', 'unknown_recall', 'auroc', 'alert_burden', 'median_delay_s'} <= set(per_session.columns)
+    assert set(per_session['session_id']) == {'he1', 'he2'}
+    assert set(per_session['seed']) == {0, 1}
+    summary = pd.read_csv(run_dir / 'summary.csv')
+    assert (summary['n_sessions'] == 2).all()
+    assert summary['unknown_recall_session_std'].notna().all()
+    assert summary['alert_burden_session_std'].notna().all()
+    assert 'unknown_recall_std' in summary.columns
+
+
 def test_preset_registered_and_defaults():
     preset = PRESETS['rg3']
     assert preset.timestamp_format == RG3_TIMESTAMP_FORMAT
@@ -81,7 +126,31 @@ def test_splitter_maps_sessions(rg3_setup):
     assert set(split.stream['Label']) == {'Benign', 'HULK_HTTP_Flood'}
     assert list(split.gt_windows['tag']) == ['he']
     for frame in (split.train, split.val, split.stream):
-        assert not {'start_unix', 'end_unix', 'attempt'} & set(frame.columns)
+        assert not set(GT_COLUMNS) & set(frame.columns)
+
+
+def test_splitter_without_stream_sessions_has_no_gt_windows(tmp_path, rg3_tree):
+    mix = ['Benign', 'TCP_SYN_Flood'] * 30
+    sessions = [
+        {'tag': 'tr', 'split': 'train', 'rows': _rows(mix, 0, bare_first=True)},
+        {'tag': 'cal', 'split': 'calibration', 'rows': _rows(mix, 10)},
+    ]
+    tree = rg3_tree(tmp_path / 'data', sessions)
+    manifest = tmp_path / 'sessions.toml'
+    _write_manifest(manifest, tree, sessions)
+    preset = dataclasses.replace(PRESETS['rg3'], path=str(manifest))
+    data = preset.loader(preset)
+    assert preset.splitter(data, preset, 0).gt_windows is None
+
+
+def test_run_experiment_without_gt_windows_records_first_flow(tmp_path, rg3_setup):
+    _, _, preset = rg3_setup
+
+    def splitter(data, preset, seed):
+        return dataclasses.replace(split_rg3_sessions(data, preset, seed), gt_windows=None)
+
+    run_dir = run_experiment(dataclasses.replace(preset, splitter=splitter), [0], tmp_path / 'out')
+    assert json.loads((run_dir / 'config.json').read_text())['change_point_source'] == 'first_flow'
 
 
 def test_run_experiment_one_seed(tmp_path, rg3_setup):

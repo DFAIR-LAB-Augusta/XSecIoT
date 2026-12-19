@@ -284,7 +284,7 @@ def split_rg3_sessions(data: RG3Load, preset: DatasetPreset, seed: int) -> Split
         val=data.frames['calibration'],
         stream=pd.concat(stream, ignore_index=True) if stream else data.frames['known_eval'],
         val_strategy='session',
-        gt_windows=data.gt,
+        gt_windows=data.gt if stream else None,
     )
 
 

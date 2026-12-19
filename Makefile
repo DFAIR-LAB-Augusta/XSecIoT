@@ -15,7 +15,7 @@ TARGET_IP ?= 192.168.1.0/24
 .PHONY: help sync sync-lean test clean \
         sim-bin sim-mc xseciot \
         bin-label mc-label capex-label merge \
-        overall-perf overall-scrape
+        overall-perf overall-scrape study-a-rg3
 
 help: 
 	@echo "Targets:"
@@ -138,3 +138,6 @@ scan: ## Basic Nmap scans of devices
 		--stages 1 2 3 \
 		--aggressive \
 		--sudo
+
+study-a-rg3: ## Study A on the rg3 preset, five deck seeds, primary model (about 35 min)
+	$(UV) run python -m firce.experiments --preset rg3 --seeds 17 42 67 92 117 --modelVariant feedforward --useMLP --ceType ice --out datasets/RG3_derived/results

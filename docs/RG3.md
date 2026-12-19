@@ -67,9 +67,13 @@ Current assignment: known-train-03 and -04 are `train`; known-train-05 is `calib
 
 ## 5. Running the preset
 
+The five-seed Study A command (seeds 17 42 67 92 117, primary model) is:
+
 ```
-uv run python -m firce.experiments --preset rg3 --seeds 0 --modelVariant feedforward --useMLP --ceType ice --out datasets/RG3_derived/results
+make study-a-rg3
 ```
+
+It runs `uv run python -m firce.experiments --preset rg3 --seeds 17 42 67 92 117 --modelVariant feedforward --useMLP --ceType ice --out datasets/RG3_derived/results` and takes about 35 minutes. For a single-seed pipeline check, run that command with `--seeds 0`.
 
 Study A maps calibration to `val` and `known_eval` + `heldout_eval` to the stream; the manifest decides the split, so the seed does not change it. Run directories land under `datasets/RG3_derived/results/rg3/`, with `summary.csv` and `config.json`. `config.json` carries `peak_rss_kb`, `provisional`, `provisional_sessions` and the loader report.
 
@@ -87,9 +91,11 @@ The run logs `peak RSS <n> kB` on stderr at the end (the same value is `peak_rss
 
 - `pooled`: the flag rate over all calibration rows never exceeds the target.
 - `class_balanced`: the unweighted mean of the per-class flag rates is at most the target.
-- `per_class`: the worst per-class flag rate is at most the target. This is the headline mode (`BC_FA_MODE` in the driver).
+- `per_class`: the worst per-class flag rate is at most the target.
 
-The class-aware modes pick one shared tau/alpha, not one per class. Only classes with at least ceil(1/target) calibration rows constrain it, so at a target of 0.01 a class needs 100 rows. The classes below that floor are excluded; `fa_excluded_classes` lists them on each row, and `config.json` `fa_excluded_classes` lists them per seed and target for the headline rule in `per_class` mode. When no class reaches the floor, the row falls back to the pooled threshold. `val_fa_by_class` and `stream_known_fa_by_class` give the per-class false-alert rates for checking the match.
+**Headline mode.** `pooled` is the Study A headline FA mode, with `class_balanced` and `per_class` reported alongside. `per_class` is not the headline because its supported recall is close to zero. (`BC_FA_MODE` in the driver selects `per_class` only for `config.json` `fa_excluded_classes` and for the Study B/C row; it does not set the Study A headline, and `change_point_source` comes from the loaded GT windows.) `val_fa` is the pooled calibration flag rate in every mode, so under `class_balanced` it can exceed the target while the unweighted class-mean rate stays at or below it. Every RG3 number is provisional while known-train-05 is the calibration session.
+
+The class-aware modes pick one shared tau/alpha, not one per class. Only classes with at least ceil(1/target) calibration rows constrain it, so at a target of 0.01 a class needs 100 rows. The classes below that floor are excluded; `fa_excluded_classes` lists them on each row, and `config.json` `fa_excluded_classes` lists them per seed and target, taken from the `per_class` rows (`BC_FA_MODE`), not from the headline mode. When no class reaches the floor, the row falls back to the pooled threshold. `val_fa_by_class` and `stream_known_fa_by_class` give the per-class false-alert rates for checking the match.
 
 **Unknown recall and provenance.** The loader adds a `provenance` column: `supported` for flows labelled directly, and `quarantine:<disposition>` (for example `quarantine:no_service`) for attempt rows relabelled to their attack class (section 3). The column is not given to the model as a feature. The held-out stream is mostly `quarantine:no_service` rows, so recall is split:
 
@@ -106,3 +112,7 @@ The class-aware modes pick one shared tau/alpha, not one per class. Only classes
 - `median_delay_s`, `median_delay_flows` and `stable_fa_rate` are the delay and stable-window false-alert metrics.
 
 **Loader report.** For each session tag with held-out GT attempts the report adds `gt_attempts` (held-out GT attempts per session tag) and `unmatched_gt` (per tag and device, attempts whose device has no flow in that session, usually a device-name mismatch). They appear as `held-out GT attempts in <tag>` and `unmatched GT in <tag>` lines in the report text.
+
+**Between-seed and between-session spread.** `<m>_std` in `summary.csv` is the between-seed std. `<m>_session_std` is the std across held-out sessions of each session's seed-mean; it is empty when `n_sessions` = 1 (today there is one held-out session). `n_sessions` counts the held-out sessions behind each row. The session columns exist for the `rg3` preset only.
+
+**`per_session.csv`.** The `rg3` preset also writes `per_session.csv` in the run directory, with the columns `seed`, `session_id`, `rule`, `target_fa`, `fa_mode` and `n_flows`, plus the stream-derived metrics for that session. There is one row per seed, held-out session, rule, target_fa and fa_mode. Per-session values cover stream-derived metrics only; calibration metrics such as `val_fa` are not split by session. Thresholds are calibrated once per seed and shared across sessions. The file is not written when the run has no sessions, and the `dfair` preset does not write it.
