@@ -15,7 +15,7 @@ import pandas as pd
 
 from firce.experiments.scoring import build_runtime, score_frame
 from firce.experiments.split import split_device_time_blocks
-from firce.experiments.study_a import build_scores_frame, evaluate_seed, make_run_id, write_results
+from firce.experiments.study_a import build_scores_frame, evaluate_seed_sessions, make_run_id, write_results
 from firce.experiments.study_bc import explain_stream, run_study_c
 from firce.novelty.evaluation import evaluate_explanation_utility
 from firce.novelty.thresholds import FA_MODES
@@ -160,6 +160,7 @@ def run_experiment(
     data = preset.loader(preset) if preset.loader is not None else pd.read_csv(preset.resolved_path)
     per_seed: dict[int, list[dict[str, Any]]] = {}
     scores: dict[int, pd.DataFrame] = {}
+    per_session: dict[int, list[dict[str, Any]]] = {}
     val_strategies: dict[int, str] = {}
     change_point_source = 'first_flow'
     fa_excluded: dict[str, dict[str, list[str]]] = {}
@@ -185,7 +186,9 @@ def run_experiment(
         val = score_frame(runtime, split.val, preset)
         stream = score_frame(runtime, split.stream, preset)
         names = class_names_of(runtime)
-        rows = evaluate_seed(val, stream, preset.held_out, names, gt_windows=split.gt_windows)
+        rows, per_session[seed] = evaluate_seed_sessions(
+            val, stream, preset.held_out, names, gt_windows=split.gt_windows
+        )
         per_seed[seed] = rows
         fa_excluded[str(seed)] = {
             str(r['target_fa']): r['fa_excluded_classes']
@@ -237,5 +240,5 @@ def run_experiment(
     }
     if preset.describe is not None:
         config.update(preset.describe(data))
-    write_results(run_dir, config, per_seed, scores)
+    write_results(run_dir, config, per_seed, scores, per_session)
     return run_dir

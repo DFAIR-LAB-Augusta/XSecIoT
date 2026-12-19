@@ -14,6 +14,8 @@ from firce.novelty.thresholds import DEFAULT_FA_TARGETS, FA_MODES
 LABELS = ['Benign', 'TCPAttack', 'UDPAttack', 'HTTPAttack']
 FEATURES = ['flow_duration', 'tot_fwd_pkts', 'tot_bwd_pkts', 'totlen_fwd_pkts', 'totlen_bwd_pkts', 'flow_pkts_s']
 
+KEYS = ('rule', 'target_fa', 'fa_mode')
+
 
 def _make_csv(path, devices=3, n=600, seed=0):
     rng = np.random.default_rng(seed)
@@ -92,6 +94,21 @@ def test_d3_driver_writes_results_layout(run_dir):
     summary = pd.read_csv(path / 'summary.csv')
     assert len(summary) == len(NOVELTY_RULES) * len(DEFAULT_FA_TARGETS) * len(FA_MODES) == 45
     assert set(summary['n_seeds']) == {2}
+
+
+def test_d3_driver_writes_no_session_outputs(run_dir):
+    path = _run(run_dir)
+    assert not (path / 'per_session.csv').exists()
+    columns = set(pd.read_csv(path / 'summary.csv').columns)
+    assert not {c for c in columns if c.endswith('_session_std')} | ({'n_sessions'} & columns)
+    metrics = [m for m in json.loads((path / 'seed_0' / 'metrics.json').read_text())[0] if m not in KEYS]
+    scalar = [
+        m
+        for m in metrics
+        if not isinstance(json.loads((path / 'seed_0' / 'metrics.json').read_text())[0][m], dict | list | str)
+    ]
+    expected = {*KEYS, 'n_seeds'} | {f'{m}_{stat}' for m in scalar for stat in ('mean', 'std', 'n')}
+    assert columns == expected
 
 
 def test_d3_driver_config_records_arguments(run_dir):

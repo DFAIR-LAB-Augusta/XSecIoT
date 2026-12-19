@@ -20,6 +20,9 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pandas as pd
 
+from sklearn.metrics import f1_score, precision_score, recall_score
+
+from firce.experiments.scoring import ScoredSplit
 from firce.novelty.decision_rules import NOVELTY_RULES, apply_novelty_rule, margin_confidence, normalized_entropy
 from firce.novelty.evaluation import evaluate_closed_world, evaluate_detection_delay, evaluate_open_world_novelty
 from firce.novelty.thresholds import DEFAULT_FA_TARGETS, FA_MODES, select_thresholds
@@ -28,7 +31,6 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
     from pathlib import Path
 
-    from firce.experiments.scoring import ScoredSplit
 
 DEFAULT_LOOKBACK_S = 1800
 _KEY_COLUMNS = ('rule', 'target_fa', 'fa_mode')
@@ -253,7 +255,66 @@ def _delay_metrics(stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[di
     }
 
 
-def evaluate_seed(
+def _subset(stream: ScoredSplit, mask: np.ndarray) -> ScoredSplit:
+    """Rows of `stream` where `mask` holds, without the feature matrix."""
+    return ScoredSplit(
+        probas=stream.probas[mask],
+        p_values={name: values[mask] for name, values in stream.p_values.items()},
+        y_true=stream.y_true[mask],
+        device=stream.device[mask],
+        timestamp=stream.timestamp[mask],
+        provenance=None if stream.provenance is None else stream.provenance[mask],
+        session_id=None if stream.session_id is None else stream.session_id[mask],
+    )
+
+
+def _open_world(unknown: np.ndarray, flags: np.ndarray, scores: np.ndarray) -> dict[str, float | None]:
+    """Open-world metrics; AUROC and AUPRC are None when `unknown` holds a single class."""
+    if unknown.any() and not unknown.all():
+        return evaluate_open_world_novelty(unknown, flags, scores)
+    return {
+        'precision': float(precision_score(unknown, flags, zero_division=0)),
+        'recall': float(recall_score(unknown, flags, zero_division=0)),
+        'f1': float(f1_score(unknown, flags, zero_division=0)),
+        'auroc': None,
+        'auprc': None,
+        'alert_burden': float(np.mean(flags)),
+    }
+
+
+def _stream_metrics(
+    stream: ScoredSplit,
+    flags: np.ndarray,
+    scores: np.ndarray,
+    held_out: Collection[str],
+    names: np.ndarray,
+    sessions: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Every stream-derived metric of one rule, target and mode on `stream` (pooled or one held-out session)."""
+    unknown = np.isin(stream.y_true, list(held_out))
+    known = ~unknown
+    open_world = _open_world(unknown, flags, scores)
+    closed = (
+        evaluate_closed_world(stream.y_true[known], names[np.argmax(stream.probas[known], axis=1)])['macro_f1']
+        if known.any()
+        else None
+    )
+    return {
+        'stream_known_fa': float(np.mean(flags[known])) if known.any() else None,
+        'stream_known_fa_by_class': _rates_by_class(flags[known], stream.y_true[known]),
+        'unknown_precision': open_world['precision'],
+        'unknown_recall': open_world['recall'],
+        'unknown_f1': open_world['f1'],
+        **_recall_metrics(flags, stream, held_out),
+        'auroc': open_world['auroc'],
+        'auprc': open_world['auprc'],
+        'alert_burden': open_world['alert_burden'],
+        'closed_macro_f1': closed,
+        **_delay_metrics(stream, flags, sessions),
+    }
+
+
+def evaluate_seed_sessions(
     val: ScoredSplit,
     stream: ScoredSplit,
     held_out: Collection[str],
@@ -261,9 +322,9 @@ def evaluate_seed(
     fa_targets: Sequence[float] = DEFAULT_FA_TARGETS,
     lookback_s: float = DEFAULT_LOOKBACK_S,
     gt_windows: pd.DataFrame | None = None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """
-    Evaluate every rule at every false-alert target and matching mode for one seed.
+    Evaluate every rule at every false-alert target and matching mode for one seed, pooled and per session.
 
     Args:
         val: Known-class validation split used to select thresholds.
@@ -274,24 +335,32 @@ def evaluate_seed(
         fa_targets: Matched false-alert targets on val.
         lookback_s: Session lookback window in seconds.
         gt_windows: Ground-truth attempts (device, label, start_unix, end_unix) that define attack sessions and
-            their change points; None builds sessions from the first held-out flow of each burst.
+            their change points; None builds sessions from the first held-out flow of each burst. A `tag`
+            column names the held-out session each attempt belongs to.
 
     Returns:
-        One row per rule in NOVELTY_RULES, target in fa_targets and mode in FA_MODES, with the threshold,
+        Pooled rows: one per rule in NOVELTY_RULES, target in fa_targets and mode in FA_MODES, with the threshold,
         per-class val and stream known-class false-alert rates, the classes excluded from the matching,
         stream known-class false-alert rate, open-world, closed-world and session delay
         metrics. Novelty scores for AUROC/AUPRC are 1 - max_softmax (confidence),
         1 - max p-value (conformal) and 1 - max(max_softmax, max p-value) (combined).
+        Session rows: the same keys plus `session_id` and the scalar stream-derived metrics of that held-out
+        session's rows under the thresholds chosen for the seed; empty when `stream.session_id` is None.
     """
     names = np.asarray(class_names)
     if names.shape[0] != stream.probas.shape[1]:
         raise ValueError(f'class_names has {names.shape[0]} entries for {stream.probas.shape[1]} probability columns')
-    unknown = np.isin(stream.y_true, list(held_out))
-    known = ~unknown
     sessions = build_sessions(stream, held_out, lookback_s, gt_windows)
-    closed = evaluate_closed_world(stream.y_true[known], names[np.argmax(stream.probas[known], axis=1)])
+    by_session: dict[str, tuple[np.ndarray, ScoredSplit, list[dict[str, Any]]]] = {}
+    if stream.session_id is not None:
+        for session_id in sorted(pd.unique(stream.session_id)):
+            mask = stream.session_id == session_id
+            part = _subset(stream, mask)
+            part_gt = gt_windows[gt_windows['tag'] == session_id] if gt_windows is not None else None
+            by_session[str(session_id)] = (mask, part, build_sessions(part, held_out, lookback_s, part_gt))
 
     rows: list[dict[str, Any]] = []
+    session_rows: list[dict[str, Any]] = []
     for rule in NOVELTY_RULES:
         scores = novelty_scores(rule, stream)
         for target in fa_targets:
@@ -299,29 +368,38 @@ def evaluate_seed(
                 chosen = select_thresholds(rule, val.probas, val.p_values, target, fa_mode, val.y_true)
                 flags = apply_novelty_rule(rule, stream.probas, stream.p_values, chosen['tau'], chosen['alpha'])
                 val_flags = apply_novelty_rule(rule, val.probas, val.p_values, chosen['tau'], chosen['alpha'])
-                open_world = evaluate_open_world_novelty(unknown, flags, scores)
+                key = {'rule': rule, 'target_fa': target, 'fa_mode': fa_mode}
                 rows.append({
-                    'rule': rule,
-                    'target_fa': target,
-                    'fa_mode': fa_mode,
+                    **key,
                     'tau': chosen['tau'],
                     'alpha': chosen['alpha'],
                     'val_fa': chosen['achieved_fa'],
                     'val_fa_by_class': _rates_by_class(val_flags, val.y_true),
-                    'stream_known_fa': float(np.mean(flags[known])),
-                    'stream_known_fa_by_class': _rates_by_class(flags[known], stream.y_true[known]),
                     'fa_excluded_classes': chosen.get('excluded_classes', []),
-                    'unknown_precision': open_world['precision'],
-                    'unknown_recall': open_world['recall'],
-                    'unknown_f1': open_world['f1'],
-                    **_recall_metrics(flags, stream, held_out),
-                    'auroc': open_world['auroc'],
-                    'auprc': open_world['auprc'],
-                    'alert_burden': open_world['alert_burden'],
-                    'closed_macro_f1': closed['macro_f1'],
-                    **_delay_metrics(stream, flags, sessions),
+                    **_stream_metrics(stream, flags, scores, held_out, names, sessions),
                 })
-    return rows
+                for session_id, (mask, part, part_sessions) in by_session.items():
+                    metrics = _stream_metrics(part, flags[mask], scores[mask], held_out, names, part_sessions)
+                    session_rows.append({
+                        'session_id': session_id,
+                        **key,
+                        'n_flows': int(mask.sum()),
+                        **{k: v for k, v in metrics.items() if not isinstance(v, (dict, list, str))},
+                    })
+    return rows, session_rows
+
+
+def evaluate_seed(
+    val: ScoredSplit,
+    stream: ScoredSplit,
+    held_out: Collection[str],
+    class_names: Sequence[str],
+    fa_targets: Sequence[float] = DEFAULT_FA_TARGETS,
+    lookback_s: float = DEFAULT_LOOKBACK_S,
+    gt_windows: pd.DataFrame | None = None,
+) -> list[dict[str, Any]]:
+    """Pooled rows of `evaluate_seed_sessions`: one per rule, target and false-alert mode."""
+    return evaluate_seed_sessions(val, stream, held_out, class_names, fa_targets, lookback_s, gt_windows)[0]
 
 
 def build_scores_frame(stream: ScoredSplit, rows: Sequence[dict[str, Any]]) -> pd.DataFrame:
@@ -339,14 +417,22 @@ def build_scores_frame(stream: ScoredSplit, rows: Sequence[dict[str, Any]]) -> p
     return frame
 
 
-def summarize(per_seed: dict[int, list[dict[str, Any]]]) -> pd.DataFrame:
-    """One row per rule x target x fa_mode with `<metric>_mean`, `<metric>_std`, `<metric>_n` (non-null seeds) and `n_seeds`."""
-    table = pd.DataFrame([row for rows in per_seed.values() for row in rows])
-    metrics = [
-        c
-        for c in table.columns
-        if c not in _KEY_COLUMNS and not table[c].map(lambda v: isinstance(v, (dict, list, str))).any()
+def _scalar_metrics(table: pd.DataFrame, skip: Collection[str]) -> list[str]:
+    return [
+        c for c in table.columns if c not in skip and not table[c].map(lambda v: isinstance(v, (dict, list, str))).any()
     ]
+
+
+def summarize(per_seed: dict[int, list[dict[str, Any]]], per_session: pd.DataFrame | None = None) -> pd.DataFrame:
+    """
+    One row per rule x target x fa_mode with `<metric>_mean`, `<metric>_std` (between seeds), `<metric>_n` (non-null seeds) and `n_seeds`.
+
+    With a non-empty `per_session` table (columns seed, session_id, the key columns and metrics), each row also
+    carries `<metric>_session_std`, the std across sessions of each session's seed-mean (empty with one session),
+    and `n_sessions`.
+    """
+    table = pd.DataFrame([row for rows in per_seed.values() for row in rows])
+    metrics = _scalar_metrics(table, _KEY_COLUMNS)
     table[metrics] = table[metrics].apply(pd.to_numeric)
     grouped = table.groupby(list(_KEY_COLUMNS), sort=False)[metrics].agg(['mean', 'std'])
     grouped.columns = [f'{metric}_{stat}' for metric, stat in grouped.columns]
@@ -354,16 +440,32 @@ def summarize(per_seed: dict[int, list[dict[str, Any]]]) -> pd.DataFrame:
     for metric in metrics:
         grouped[f'{metric}_n'] = counts[metric]
     grouped['n_seeds'] = table.groupby(list(_KEY_COLUMNS), sort=False).size()
+    if per_session is not None and len(per_session):
+        keys = list(_KEY_COLUMNS)
+        shared = [m for m in _scalar_metrics(per_session, [*keys, 'seed', 'session_id']) if m in metrics]
+        sessions = per_session.copy()
+        sessions[shared] = sessions[shared].apply(pd.to_numeric)
+        seed_means = sessions.groupby([*keys, 'session_id'], sort=False)[shared].mean().reset_index()
+        by_key = seed_means.groupby(keys, sort=False)
+        session_std = by_key[shared].std()
+        for metric in shared:
+            grouped[f'{metric}_session_std'] = session_std[metric]
+        grouped['n_sessions'] = by_key.size()
     return grouped.reset_index()
 
 
 def write_results(
-    out_dir: Path, config: dict, per_seed: dict[int, list[dict[str, Any]]], scores: dict[int, pd.DataFrame]
+    out_dir: Path,
+    config: dict,
+    per_seed: dict[int, list[dict[str, Any]]],
+    scores: dict[int, pd.DataFrame],
+    per_session: dict[int, list[dict[str, Any]]] | None = None,
 ) -> None:
     """
     Write the results layout under out_dir.
 
-    Files: `config.json`, `seed_<k>/metrics.json`, `seed_<k>/scores.parquet` and `summary.csv`.
+    Files: `config.json`, `seed_<k>/metrics.json`, `seed_<k>/scores.parquet`, `summary.csv` and, when `per_session`
+    (seed to rows from `evaluate_seed_sessions`) has rows, the long table `per_session.csv`.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / 'config.json').write_text(json.dumps(config, indent=2, default=str))
@@ -372,7 +474,10 @@ def write_results(
         seed_dir.mkdir(exist_ok=True)
         (seed_dir / 'metrics.json').write_text(json.dumps(rows, indent=2))
         scores[seed].to_parquet(seed_dir / 'scores.parquet', index=False)
-    summarize(per_seed).to_csv(out_dir / 'summary.csv', index=False)
+    session_table = pd.DataFrame([{'seed': seed, **row} for seed, rows in (per_session or {}).items() for row in rows])
+    if len(session_table):
+        session_table.to_csv(out_dir / 'per_session.csv', index=False)
+    summarize(per_seed, session_table).to_csv(out_dir / 'summary.csv', index=False)
 
 
 def make_run_id() -> str:
