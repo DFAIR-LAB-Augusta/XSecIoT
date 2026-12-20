@@ -10,11 +10,22 @@ import numpy as np
 
 from firce.novelty.evaluation import evaluate_explanation_faithfulness, evaluate_explanation_utility
 from firce.novelty.explain import explain_with_lime, explain_with_shap
+from firce.novelty.report_scoring import (
+    CORRECT,
+    INCORRECT,
+    NOT_CLAIMED,
+    UNSUPPORTED,
+    FlowTruth,
+    extract_claims,
+    score_claims,
+)
 from firce.novelty.template_report import generate_template_report
 from firce.utils.config import ModelVariant
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
+
+    import pandas as pd
 
     from firce.novelty.llm_reporting import LocalLLMBackend
     from firce.runtime.sim_types import SimulationRuntime
@@ -189,3 +200,111 @@ def run_study_c(
             'llm_report': generate_report(llm_backend, explanation, context) if llm_backend is not None else None,
         })
     return records
+
+
+def match_attempt_span(
+    gt_windows: pd.DataFrame | None, session_id: Any, device: Any, timestamp: float
+) -> tuple[float, float] | None:
+    """
+    Return (start_unix, end_unix) of the GT attempt of this session and device whose window holds `timestamp`.
+
+    The window is strict, [start_unix, end_unix] with no lookback. None when there are no attack logs or no
+    attempt matches.
+    """
+    if gt_windows is None or session_id is None:
+        return None
+    hit = gt_windows[
+        (gt_windows['tag'].astype(str) == str(session_id))
+        & (gt_windows['device'].astype(str) == str(device))
+        & (gt_windows['start_unix'] <= timestamp)
+        & (timestamp <= gt_windows['end_unix'])
+    ]
+    if hit.empty:
+        return None
+    first = hit.iloc[0]
+    return float(first['start_unix']), float(first['end_unix'])
+
+
+def score_study_c_records(
+    records: Sequence[dict[str, Any]],
+    rows: Sequence[int],
+    stream: Any,
+    gt_windows: pd.DataFrame | None,
+    class_vocab: Iterable[str],
+    held_out: Iterable[str],
+) -> list[dict[str, Any]]:
+    """
+    Score each Study C record's template and LLM report against its flow's truth.
+
+    Args:
+        records: Outputs of `run_study_c`, one per explained stream row.
+        rows: Stream row index of each record.
+        stream: Scored stream (`y_true`, `device`, `timestamp` and optional `session_id`).
+        gt_windows: GT attempts (tag, device, start_unix, end_unix), or None without attack logs.
+        class_vocab: Class names a report may name (model classes; held-out classes are added).
+        held_out: Held-out class names.
+
+    Returns:
+        One dict per record: `scores` ({'template', 'llm'}, llm None without an LLM report) and `attempt_span`.
+    """
+    held_out = list(held_out)
+    classes = [*class_vocab, *held_out]
+    devices = [str(d) for d in dict.fromkeys(stream.device)]
+    out = []
+    for i, record in zip(rows, records, strict=True):
+        device = str(stream.device[i])
+        session = None if stream.session_id is None else stream.session_id[i]
+        span = match_attempt_span(gt_windows, session, device, float(stream.timestamp[i]))
+        truth = FlowTruth(
+            true_label=str(stream.y_true[i]), device=device, attempt_span=span, gt_available=gt_windows is not None
+        )
+        scores = {}
+        for kind in ('template', 'llm'):
+            report = record[f'{kind}_report']
+            scores[kind] = (
+                None
+                if report is None
+                else score_claims(extract_claims(report['raw_output'], classes, devices), truth, held_out)
+            )
+        out.append({'scores': scores, 'attempt_span': span})
+    return out
+
+
+def _tally(statuses: Iterable[str | None]) -> dict[str, int] | None:
+    counts = dict.fromkeys((CORRECT, INCORRECT, UNSUPPORTED, NOT_CLAIMED), 0)
+    for status in statuses:
+        if status is None:
+            return None
+        counts[status] += 1
+    return counts
+
+
+def _accuracy(values: list[bool | None]) -> float | None:
+    scored = [v for v in values if v is not None]
+    return float(np.mean(scored)) if scored else None
+
+
+def summarize_study_c(scored: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """
+    Summarise scored Study C rows per report type.
+
+    Each report type ('template', 'llm'; llm is None without LLM reports) gets n_rows, n_attempt_matched, per-field
+    counts of correct/incorrect/unsupported/not_claimed (timing None when not scored) and the mean of
+    novelty_call_correct and nearest_class_correct over the rows where they are not None.
+    """
+    summary: dict[str, Any] = {}
+    for kind in ('template', 'llm'):
+        parts = [(s['scores'][kind], s['attempt_span']) for s in scored if s['scores'][kind] is not None]
+        if not parts and kind == 'llm':
+            summary[kind] = None
+            continue
+        summary[kind] = {
+            'n_rows': len(parts),
+            'n_attempt_matched': sum(span is not None for _, span in parts),
+            'cls': _tally(score['cls'] for score, _ in parts),
+            'device': _tally(score['device'] for score, _ in parts),
+            'timing': _tally(score['timing'] for score, _ in parts),
+            'novelty_call_accuracy': _accuracy([score['novelty_call_correct'] for score, _ in parts]),
+            'nearest_class_accuracy': _accuracy([score['nearest_class_correct'] for score, _ in parts]),
+        }
+    return summary

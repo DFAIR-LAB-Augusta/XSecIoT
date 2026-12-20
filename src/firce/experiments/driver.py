@@ -16,7 +16,13 @@ import pandas as pd
 from firce.experiments.scoring import build_runtime, score_frame
 from firce.experiments.split import split_device_time_blocks
 from firce.experiments.study_a import build_scores_frame, evaluate_seed_sessions, make_run_id, write_results
-from firce.experiments.study_bc import explain_stream, run_study_c, summarize_groups
+from firce.experiments.study_bc import (
+    explain_stream,
+    run_study_c,
+    score_study_c_records,
+    summarize_groups,
+    summarize_study_c,
+)
 from firce.novelty.thresholds import FA_MODES
 
 if TYPE_CHECKING:
@@ -83,6 +89,8 @@ def _study_bc(
     n_samples: int,
     study_b_explainer: str,
     llm_backend: Any,
+    gt_windows: pd.DataFrame | None,
+    held_out: Sequence[str],
 ) -> None:
     names = _feature_names(runtime, stream.features.shape[1])
     selected = ('shap', 'lime') if study_b_explainer == 'both' else (study_b_explainer,)
@@ -104,10 +112,12 @@ def _study_bc(
             {'max_softmax': float(max_softmax[i]), 'tau': float(row['tau']), 'alpha': float(row['alpha'])} for i in rows
         ]
         reports = run_study_c(explanations, contexts, llm_backend)
+        scored = score_study_c_records(reports, rows, stream, gt_windows, class_names, held_out)
         lines = [
-            json.dumps({'row_index': int(i), **report}, default=_json_default)
-            for i, report in zip(rows, reports, strict=True)
+            json.dumps({'row_index': int(i), **report, 'scores': s['scores']}, default=_json_default)
+            for i, report, s in zip(rows, reports, scored, strict=True)
         ]
+        _dump_json(seed_dir / 'study_c_summary.json', summarize_study_c(scored))
         (seed_dir / 'study_c.jsonl').write_text('\n'.join(lines) + ('\n' if lines else ''))
 
 
@@ -221,6 +231,8 @@ def run_experiment(
                 n_samples=study_b_samples,
                 study_b_explainer=study_b_explainer,
                 llm_backend=llm_backend,
+                gt_windows=split.gt_windows,
+                held_out=preset.held_out,
             )
 
     peak_rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss

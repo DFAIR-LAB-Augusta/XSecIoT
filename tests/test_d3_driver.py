@@ -176,3 +176,22 @@ def test_d3_driver_class_names_match_p_value_keys(run_dir):
     scored = score_frame(runtime, split.val, preset)
     assert set(class_names_of(runtime)) == set(scored.p_values)
     assert scored.features.shape[0] == len(split.val)
+
+
+def test_d3_driver_scores_reports_without_timing(run_dir):
+    seed_dir = _run(run_dir) / 'seed_0'
+    rows = [json.loads(line) for line in (seed_dir / 'study_c.jsonl').read_text().splitlines()]
+    assert rows
+    for row in rows:
+        template = row['scores']['template']
+        assert template['cls'] != 'not_claimed'
+        assert template['novelty_call_correct'] is not None
+        assert template['timing'] is None
+        assert row['scores']['llm'] is None
+    summary = json.loads((seed_dir / 'study_c_summary.json').read_text())
+    assert summary['llm'] is None
+    assert summary['template']['n_rows'] == len(rows)
+    assert summary['template']['n_attempt_matched'] == 0
+    assert summary['template']['timing'] is None
+    assert sum(summary['template']['cls'].values()) == len(rows)
+    assert summary['template']['novelty_call_accuracy'] is not None

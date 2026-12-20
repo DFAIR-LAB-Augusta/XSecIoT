@@ -203,3 +203,58 @@ def test_cli_warns_and_prints_report(tmp_path, rg3_setup):
     assert 'absent classes:' in result.stderr
     assert re.search(r'peak RSS \d+ kB', result.stderr)
     assert (tmp_path / 'out' / 'rg3').is_dir()
+
+
+def test_study_c_matches_flagged_flows_to_gt_attempt(tmp_path, rg3_tree):
+    from firce.experiments.study_bc import match_attempt_span
+    from firce.novelty.report_scoring import extract_claims, score_claims
+
+    blocks = ['Benign'] * 300 + ['TCP_SYN_Flood'] * 300
+    noisy = [('TCP_SYN_Flood' if i % 5 == 0 else 'Benign') if i < 300 else 'TCP_SYN_Flood' for i in range(600)]
+    sessions = [
+        {'tag': 'tr', 'split': 'train', 'rows': _rows(blocks, 0, bare_first=True)},
+        {'tag': 'cal', 'split': 'calibration', 'rows': _rows(noisy, 20)},
+        {
+            'tag': 'he',
+            'split': 'heldout_eval',
+            'rows': _rows(['HULK_HTTP_Flood'] * 20, 30),
+            'gt': [
+                dict(device='camA', label='HULK_HTTP_Flood', attempt=1, start_unix=1796495400.0, end_unix=1796495430.0)
+            ],
+        },
+    ]
+    tree = rg3_tree(tmp_path / 'data', sessions)
+    manifest = tmp_path / 'sessions.toml'
+    _write_manifest(manifest, tree, sessions)
+
+    def splitter(data, preset, seed):
+        split = split_rg3_sessions(data, preset, seed)
+        stream = split.stream.copy()
+        stream['device_id'] = 'camA'
+        stream['flow_duration'] = 299.5
+        return dataclasses.replace(split, stream=stream)
+
+    preset = dataclasses.replace(PRESETS['rg3'], path=str(manifest), splitter=splitter)
+    run_dir = run_experiment(preset, [0], tmp_path / 'out', model_variant='knn', study_c=True)
+    seed_dir = run_dir / 'seed_0'
+    summary = json.loads((seed_dir / 'study_c_summary.json').read_text())
+    assert summary['template']['n_attempt_matched'] >= 1
+    assert summary['template']['timing'] is not None
+    rows = [json.loads(line) for line in (seed_dir / 'study_c.jsonl').read_text().splitlines()]
+    assert all(row['scores']['template']['timing'] is not None for row in rows)
+
+    gt = pd.DataFrame([
+        dict(
+            tag='he', device='camA', label='HULK_HTTP_Flood', attempt=1, start_unix=1796495400.0, end_unix=1796495430.0
+        )
+    ])
+    span = match_attempt_span(gt, 'he', 'camA', 1796495410.0)
+    assert span == (1796495400.0, 1796495430.0)
+    assert match_attempt_span(gt, 'he', 'camA', 1796495399.0) is None
+    assert match_attempt_span(gt, 'he', 'camB', 1796495410.0) is None
+    assert match_attempt_span(gt, 'other', 'camA', 1796495410.0) is None
+    truth = dict(true_label='HULK_HTTP_Flood', device='camA', attempt_span=span, gt_available=True)
+    inside = extract_claims('Attack at 1796495410', ['HULK_HTTP_Flood'], ['camA'])
+    outside = extract_claims('Attack at 1796495500', ['HULK_HTTP_Flood'], ['camA'])
+    assert score_claims(inside, truth, ['HULK_HTTP_Flood'])['timing'] == 'correct'
+    assert score_claims(outside, truth, ['HULK_HTTP_Flood'])['timing'] == 'incorrect'
