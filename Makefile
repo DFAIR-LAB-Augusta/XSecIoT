@@ -145,5 +145,5 @@ study-a-rg3: ## Study A on the rg3 preset, five deck seeds, primary model (about
 study-b-rg3: ## Study B (SHAP and LIME) on the rg3 preset, seed 17, primary model (runtime not yet measured)
 	$(UV) run python -m firce.experiments --preset rg3 --seeds 17 --modelVariant feedforward --useMLP --ceType ice --studyB --studyBExplainer both --out datasets/RG3_derived/results
 
-study-c-rg3: ## Study C (report scoring) on the rg3 preset, seed 17, primary model; Study B run included (about 15+ minutes, ~5 GB)
+study-c-rg3: ## Study C (report scoring) on the rg3 preset, seed 17, primary model; Study B run included (about 13 min)
 	$(UV) run python -m firce.experiments --preset rg3 --seeds 17 --modelVariant feedforward --useMLP --ceType ice --studyB --studyBExplainer both --studyC --out datasets/RG3_derived/results
