@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+from sklearn.linear_model import LogisticRegression
 from sklearn.tree import DecisionTreeClassifier
 
 from firce.conformalEval.ice import InductiveConformalEvaluator
@@ -89,6 +90,37 @@ def test_explain_with_lime_returns_weight_per_feature():
         # names, so check that each label references one of our features.
         assert any(name in label for name in feature_names)
         assert isinstance(value, float)
+
+
+def _make_logreg_fixture():
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(80, 4))
+    y = np.where(X[:, 0] + X[:, 1] > 0, 'Attack', 'Benign')
+    return LogisticRegression().fit(X, y), X, y
+
+
+def test_explain_with_lime_feature_keys_covers_every_feature_by_name():
+    model, X, y = _make_logreg_fixture()
+    feature_names = ['f0', 'f1', 'f2', 'f3']
+    class_names = sorted(np.unique(y).tolist())
+
+    result = explain_with_lime(model, X, X[0], feature_names, class_names, feature_keys=True, random_state=0)
+
+    assert result['predicted_class'] in model.classes_
+    assert list(result['contributions'].keys()) == feature_names
+    for value in result['contributions'].values():
+        assert isinstance(value, float)
+
+
+def test_explain_with_lime_feature_keys_same_random_state_is_reproducible():
+    model, X, y = _make_logreg_fixture()
+    feature_names = ['f0', 'f1', 'f2', 'f3']
+    class_names = sorted(np.unique(y).tolist())
+
+    first = explain_with_lime(model, X, X[0], feature_names, class_names, feature_keys=True, random_state=7)
+    second = explain_with_lime(model, X, X[0], feature_names, class_names, feature_keys=True, random_state=7)
+
+    assert first['contributions'] == second['contributions']
 
 
 def test_explain_pipeline_end_to_end_with_novelty_flags():
