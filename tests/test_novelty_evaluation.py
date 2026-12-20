@@ -4,10 +4,16 @@ import numpy as np
 import pytest
 
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
 
 from firce.conformalEval.ice import InductiveConformalEvaluator
 from firce.novelty.decision_rules import compute_all_class_p_values, is_novel, max_softmax_confidence
-from firce.novelty.evaluation import evaluate_closed_world, evaluate_explanation_utility, evaluate_open_world_novelty
+from firce.novelty.evaluation import (
+    evaluate_closed_world,
+    evaluate_explanation_faithfulness,
+    evaluate_explanation_utility,
+    evaluate_open_world_novelty,
+)
 from firce.novelty.explain import explain_with_shap
 from firce.utils.perf_stats import PerformanceStats
 
@@ -167,3 +173,84 @@ def test_eval_harness_end_to_end_open_world_scenario():
 
     explanation_utility = evaluate_explanation_utility(explanations, latencies, top_k=2)
     assert explanation_utility['latency_mean_seconds'] > 0
+
+
+def _faithfulness_fixture():
+    rng = np.random.RandomState(0)
+    names = [f'f{i}' for i in range(10)]
+    X = rng.normal(size=(200, 10))
+    y = (2.0 * X[:, 0] + 2.0 * X[:, 1] + 2.0 * X[:, 2] > 0).astype(int)
+    model = LogisticRegression().fit(X, y)
+    # Zero out the weightless columns' influence so perturbing them changes nothing.
+    model.coef_[:, 3:] = 0.0
+    rows = X[:20]
+    baseline = np.full(10, 0.0)
+    return model, rows, names, baseline
+
+
+def _explanations(names, rows, high):
+    out = []
+    for _ in range(len(rows)):
+        contributions = {name: (1.0 if name in high else 0.01) for name in names}
+        out.append({'predicted_class': 'x', 'contributions': contributions})
+    return out
+
+
+def test_faithfulness_faithful_attributions_score_one():
+    model, rows, names, baseline = _faithfulness_fixture()
+    explanations = _explanations(names, rows, {'f0', 'f1', 'f2'})
+
+    result = evaluate_explanation_faithfulness(model, rows, explanations, names, baseline, top_k=3)
+
+    assert set(result) == {
+        'faithfulness_mean_diff',
+        'faithfulness_fraction',
+        'faithfulness_n_ties',
+        'faithfulness_n',
+    }
+    assert result['faithfulness_fraction'] == 1.0
+    assert result['faithfulness_mean_diff'] > 0
+    assert result['faithfulness_n'] == 20
+
+
+def test_faithfulness_reversed_attributions_score_zero():
+    model, rows, names, baseline = _faithfulness_fixture()
+    explanations = _explanations(names, rows, {'f3', 'f4', 'f5'})
+
+    result = evaluate_explanation_faithfulness(model, rows, explanations, names, baseline, top_k=3)
+
+    assert result['faithfulness_fraction'] == 0.0
+    assert result['faithfulness_mean_diff'] < 0
+
+
+def test_faithfulness_tie_counts_as_not_holding():
+    model, rows, names, baseline = _faithfulness_fixture()
+    # Attributions only on weightless features and baseline equal to the row values: no change anywhere.
+    explanations = _explanations(names, rows, {'f3', 'f4', 'f5'})
+    result = evaluate_explanation_faithfulness(model, rows, explanations, names, rows[0].copy(), top_k=3)
+    same = evaluate_explanation_faithfulness(model, rows[:1], explanations[:1], names, rows[0].copy(), top_k=3)
+
+    assert same['faithfulness_n_ties'] == 1
+    assert same['faithfulness_fraction'] == 0.0
+    assert same['faithfulness_mean_diff'] == 0.0
+    assert result['faithfulness_n_ties'] >= 1
+
+
+def test_faithfulness_empty_explanations():
+    model, rows, names, baseline = _faithfulness_fixture()
+
+    result = evaluate_explanation_faithfulness(model, rows[:0], [], names, baseline, top_k=3)
+
+    assert result == {
+        'faithfulness_mean_diff': None,
+        'faithfulness_fraction': None,
+        'faithfulness_n_ties': 0,
+        'faithfulness_n': 0,
+    }
+
+
+def test_faithfulness_rejects_overlapping_sets():
+    model, rows, names, baseline = _faithfulness_fixture()
+
+    with pytest.raises(ValueError):
+        evaluate_explanation_faithfulness(model, rows, _explanations(names, rows, set()), names, baseline, top_k=6)

@@ -26,6 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--useMLP', action='store_true', help='Use the multiclass MLP as the conformal model')
     parser.add_argument('--studyB', action='store_true', help='Explanation latency and stability')
     parser.add_argument('--studyBSamples', type=int, default=50)
+    parser.add_argument('--studyBExplainer', choices=['shap', 'lime', 'both'], default='shap')
     parser.add_argument('--studyC', action='store_true', help='Template (and LLM) reports')
     parser.add_argument('--noveltyLlmBackendType', default=None)
     parser.add_argument('--noveltyLlmModelPath', default=None)
@@ -49,6 +50,7 @@ def main(argv: list[str] | None = None) -> None:
         study_b=args.studyB,
         study_c=args.studyC,
         study_b_samples=args.studyBSamples,
+        study_b_explainer=args.studyBExplainer,
         llm_backend_type=args.noveltyLlmBackendType,
         llm_model_path=args.noveltyLlmModelPath,
     )

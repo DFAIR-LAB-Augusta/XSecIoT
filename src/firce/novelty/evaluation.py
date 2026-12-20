@@ -12,6 +12,10 @@ in deployment:
      session type (stable control, attack-driven, benign-driven).
   3. evaluate_explanation_utility - explanation latency and attribution
      stability (#98's SHAP/LIME output).
+     evaluate_explanation_faithfulness is its model-grounded companion: it
+     replaces each row's top-k and low-k |attribution| features with a
+     baseline value and compares the drop in the predicted class's
+     probability (|delta p| top-k vs low-k).
 
 Analyst-utility proxies (time-to-triage, agreement on suggested labels) are
 explicitly out of scope - the proposal itself defers the annotation
@@ -240,4 +244,80 @@ def evaluate_explanation_utility(
         'latency_max_seconds': float(np.max(latencies)),
         'attribution_consistency_overall': float(np.mean(all_pair_scores)) if all_pair_scores else None,
         'attribution_consistency_by_class': consistency_by_class,
+    }
+
+
+def evaluate_explanation_faithfulness(
+    model: Any,
+    rows: np.ndarray,
+    explanations: List[dict],
+    feature_names: List[str],
+    baseline: np.ndarray,
+    top_k: int = 5,
+) -> Dict[str, Any]:
+    """
+    Feature-perturbation faithfulness: do an explainer's top features really drive the model?
+
+    For each row x (rows[i] aligns with explanations[i]) let c be the argmax of
+    model.predict_proba(x) and p0 its probability. Features are ranked by
+    |contribution|; the top_k highest and top_k lowest form the top and low sets
+    (stable ordering on ties). Each set's columns are replaced by baseline[col],
+    and d = |p0 - predict_proba(perturbed)[c]|. A row is faithful when d_top > d_low
+    (strict); a tie is counted in faithfulness_n_ties and does not hold.
+
+    Args:
+        model: Fitted classifier exposing predict_proba.
+        rows: 2-D array of the explained rows.
+        explanations: Explainer output dicts with a 'contributions' {feature_name: value} mapping.
+        feature_names: Column names of rows, in column order.
+        baseline: 1-D per-feature replacement values (e.g. the background median).
+        top_k: Size of the top and low sets.
+
+    Returns:
+        Dict with faithfulness_mean_diff (mean of d_top - d_low), faithfulness_fraction
+        (share of rows with d_top > d_low), faithfulness_n_ties and faithfulness_n.
+        The first two are None when there are no rows.
+    """
+    if len(feature_names) < 2 * top_k:
+        raise ValueError(
+            f'need at least 2*top_k={2 * top_k} features so the top and low sets cannot overlap, got {len(feature_names)}'
+        )
+    n = len(explanations)
+    if n == 0:
+        return {
+            'faithfulness_mean_diff': None,
+            'faithfulness_fraction': None,
+            'faithfulness_n_ties': 0,
+            'faithfulness_n': 0,
+        }
+
+    rows = np.asarray(rows, dtype=float)
+    baseline = np.asarray(baseline, dtype=float)
+    column_of = {name: idx for idx, name in enumerate(feature_names)}
+
+    perturbed_top = rows.copy()
+    perturbed_low = rows.copy()
+    for i, exp in enumerate(explanations):
+        attr = np.zeros(len(feature_names))
+        for name, value in exp['contributions'].items():
+            attr[column_of[name]] = abs(value)
+        top_cols = np.argsort(-attr, kind='stable')[:top_k]
+        low_cols = np.argsort(attr, kind='stable')[:top_k]
+        perturbed_top[i, top_cols] = baseline[top_cols]
+        perturbed_low[i, low_cols] = baseline[low_cols]
+
+    proba0 = np.asarray(model.predict_proba(rows))
+    classes = proba0.argmax(axis=1)
+    idx = np.arange(n)
+    p0 = proba0[idx, classes]
+    stacked = np.asarray(model.predict_proba(np.vstack([perturbed_top, perturbed_low])))
+    d_top = np.abs(p0 - stacked[:n][idx, classes])
+    d_low = np.abs(p0 - stacked[n:][idx, classes])
+    diff = d_top - d_low
+
+    return {
+        'faithfulness_mean_diff': float(np.mean(diff)),
+        'faithfulness_fraction': float(np.mean(d_top > d_low)),
+        'faithfulness_n_ties': int(np.sum(d_top == d_low)),
+        'faithfulness_n': int(n),
     }

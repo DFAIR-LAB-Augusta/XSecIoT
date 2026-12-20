@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from firce.novelty.evaluation import evaluate_explanation_utility
-from firce.novelty.explain import explain_with_shap
+from firce.novelty.evaluation import evaluate_explanation_faithfulness, evaluate_explanation_utility
+from firce.novelty.explain import explain_with_lime, explain_with_shap
 from firce.novelty.template_report import generate_template_report
 from firce.utils.config import ModelVariant
 
@@ -20,22 +20,47 @@ if TYPE_CHECKING:
     from firce.runtime.sim_types import SimulationRuntime
 
 _TREE_VARIANTS = (ModelVariant.DT, ModelVariant.RF, ModelVariant.XGB)
-_KERNEL_BACKGROUND_ROWS = 50
+_BACKGROUND_ROWS = 50
+_FAITHFULNESS_K = 5
+_UTILITY_KEYS = (
+    'latency_mean_seconds',
+    'latency_p50_seconds',
+    'latency_p95_seconds',
+    'latency_max_seconds',
+    'attribution_consistency_overall',
+    'attribution_consistency_by_class',
+)
 
 
-def select_flows_to_explain(
-    stream_features: np.ndarray, flags: np.ndarray, probas: np.ndarray, n_samples: int, seed: int
-) -> np.ndarray:
+def select_flows_to_explain(flags: np.ndarray, n_samples: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
     """
-    Pick up to n_samples stream row positions to explain.
+    Pick up to n_samples known (unflagged) and n_samples unknown (flagged) stream row positions.
 
-    A seeded sample of the flagged flows; when none are flagged, the flows with the lowest max-softmax.
+    Both groups are seeded samples without replacement from one generator; an empty pool gives an empty group.
+
+    Returns:
+        The sorted known row positions and the sorted unknown row positions.
     """
-    flagged = np.flatnonzero(flags)
-    if flagged.size:
-        rng = np.random.default_rng(seed)
-        return np.sort(rng.choice(flagged, size=min(n_samples, flagged.size), replace=False))
-    return np.argsort(np.max(probas, axis=1), kind='stable')[: min(n_samples, len(stream_features))]
+    flags = np.asarray(flags, dtype=bool)
+    rng = np.random.default_rng(seed)
+    groups = []
+    for pool in (np.flatnonzero(~flags), np.flatnonzero(flags)):
+        groups.append(np.sort(rng.choice(pool, size=min(n_samples, pool.size), replace=False)))
+    return groups[0], groups[1]
+
+
+def _seeded_shap(
+    model: Any, background: np.ndarray, x: np.ndarray, names: list[str], model_type: str, seed: int
+) -> dict[str, Any]:
+    """Run explain_with_shap; the kernel path samples from the global RNG, so seed it and restore the state."""
+    if model_type == 'tree':
+        return explain_with_shap(model, background, x, names, model_type=model_type)
+    state = np.random.get_state()
+    np.random.seed(seed)
+    try:
+        return explain_with_shap(model, background, x, names, model_type=model_type)
+    finally:
+        np.random.set_state(state)
 
 
 def explain_stream(
@@ -45,55 +70,97 @@ def explain_stream(
     feature_names: Sequence[str],
     n_samples: int,
     seed: int,
-) -> tuple[list[dict[str, Any]], list[float], np.ndarray]:
+    explainers: Sequence[str] = ('shap',),
+) -> dict[str, Any]:
     """
-    Explain up to n_samples flagged stream flows with SHAP, timing each explanation.
+    Explain up to n_samples known and n_samples unknown stream flows per explainer, timing each explanation.
 
-    Uses the tree path for dt/rf/xgb and the kernel path otherwise, mirroring `_explain_model_type`.
+    SHAP uses the tree path for dt/rf/xgb and the kernel path otherwise, mirroring `_explain_model_type`. LIME
+    uses the stream as training data and returns contributions keyed by every feature name. Latency covers the
+    explainer call only.
 
     Args:
         runtime: Runtime whose monitor model is explained.
         stream_features: Monitor feature matrix of the stream, row-aligned with `flags`.
         flags: Boolean novelty flags for the stream.
         feature_names: Name of each feature column.
-        n_samples: Maximum number of flows to explain.
-        seed: Seed for the flow sample and the kernel background.
+        n_samples: Maximum number of flows explained per group.
+        seed: Seed for the flow samples, the background, the SHAP kernel and LIME.
+        explainers: Any of 'shap' and 'lime'.
 
     Returns:
-        The explanations, their latencies in seconds and the explained stream row positions.
+        {'baseline': column-wise background median, 'explainers': {name: {'known'|'unknown':
+        {'explanations', 'latencies', 'rows'}}}}.
     """
     model = runtime.monitor.model
+    names = list(feature_names)
     model_type = 'tree' if runtime.config.model_variant in _TREE_VARIANTS else 'kernel'
-    probas = model.predict_proba(stream_features)
-    rows = select_flows_to_explain(stream_features, np.asarray(flags, dtype=bool), probas, n_samples, seed)
+    known_rows, unknown_rows = select_flows_to_explain(flags, n_samples, seed)
 
     background = stream_features
-    if model_type == 'kernel' and len(background) > _KERNEL_BACKGROUND_ROWS:
-        picked = np.random.default_rng(seed).choice(len(background), size=_KERNEL_BACKGROUND_ROWS, replace=False)
+    if len(background) > _BACKGROUND_ROWS:
+        picked = np.random.default_rng(seed).choice(len(background), size=_BACKGROUND_ROWS, replace=False)
         background = background[picked]
+    class_names = [str(c) for c in model.classes_]
 
-    explanations: list[dict[str, Any]] = []
-    latencies: list[float] = []
-    for row in rows:
-        start = time.perf_counter()
-        explanations.append(
-            explain_with_shap(model, background, stream_features[row], list(feature_names), model_type=model_type)
-        )
-        latencies.append(time.perf_counter() - start)
-    return explanations, latencies, rows
+    def explain(name: str, x: np.ndarray) -> dict[str, Any]:
+        if name == 'shap':
+            return _seeded_shap(model, background, x, names, model_type, seed)
+        return explain_with_lime(model, stream_features, x, names, class_names, feature_keys=True, random_state=seed)
+
+    result: dict[str, Any] = {}
+    for name in explainers:
+        groups: dict[str, Any] = {}
+        for group, rows in (('known', known_rows), ('unknown', unknown_rows)):
+            explanations: list[dict[str, Any]] = []
+            latencies: list[float] = []
+            for row in rows:
+                start = time.perf_counter()
+                explanations.append(explain(name, stream_features[row]))
+                latencies.append(time.perf_counter() - start)
+            groups[group] = {'explanations': explanations, 'latencies': latencies, 'rows': rows}
+        result[name] = groups
+    return {'baseline': np.median(background, axis=0), 'explainers': result}
 
 
-def run_study_b(
-    runtime: SimulationRuntime,
+def summarize_groups(
+    model: Any,
     stream_features: np.ndarray,
-    flags: np.ndarray,
     feature_names: Sequence[str],
-    n_samples: int,
-    seed: int,
-) -> dict[str, Any]:
-    """Explain flagged stream flows (see `explain_stream`) and return their latency and stability metrics."""
-    explanations, latencies, _ = explain_stream(runtime, stream_features, flags, feature_names, n_samples, seed)
-    return evaluate_explanation_utility(explanations, latencies)
+    explained: dict[str, Any],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """
+    Summarise each explainer's known and unknown group (output of `explain_stream`).
+
+    Each group gets latency and consistency metrics, faithfulness metrics and n_explained; an empty group
+    gets None values and an empty by-class mapping. Faithfulness uses k = min(5, n_features // 2), recorded as
+    faithfulness_k.
+    """
+    summary: dict[str, dict[str, dict[str, Any]]] = {}
+    top_k = min(_FAITHFULNESS_K, len(feature_names) // 2)
+    for name, groups in explained['explainers'].items():
+        summary[name] = {}
+        for group, data in groups.items():
+            explanations = data['explanations']
+            if explanations:
+                metrics = evaluate_explanation_utility(explanations, data['latencies'])
+            else:
+                metrics = dict.fromkeys(_UTILITY_KEYS)
+                metrics['attribution_consistency_by_class'] = {}
+            metrics.update(
+                evaluate_explanation_faithfulness(
+                    model,
+                    stream_features[data['rows']],
+                    explanations,
+                    list(feature_names),
+                    explained['baseline'],
+                    top_k,
+                )
+            )
+            metrics['faithfulness_k'] = top_k
+            metrics['n_explained'] = len(explanations)
+            summary[name][group] = metrics
+    return summary
 
 
 def run_study_c(

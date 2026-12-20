@@ -138,6 +138,9 @@ def explain_with_lime(
     x_instance: np.ndarray,
     feature_names: list,
     class_names: list,
+    *,
+    feature_keys: bool = False,
+    random_state: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Generate a structured LIME feature-weight explanation for one instance.
@@ -148,6 +151,9 @@ def explain_with_lime(
         x_instance: A single feature vector, shape (n_features,).
         feature_names: Names for each feature, in the same order as x_instance.
         class_names: Human-readable names for each class, in classes_ order.
+        feature_keys: When True, explain every feature for the predicted class and key
+            'contributions' by feature name (via LIME's as_map()), matching explain_with_shap.
+        random_state: Seed for LIME's perturbation sampling.
 
     Returns:
         Dict with keys:
@@ -162,8 +168,22 @@ def explain_with_lime(
     predicted_class = model.predict(x_row)[0]
 
     explainer = LimeTabularExplainer(
-        training_data=np.asarray(X_train), feature_names=feature_names, class_names=class_names, mode='classification'
+        training_data=np.asarray(X_train),
+        feature_names=feature_names,
+        class_names=class_names,
+        mode='classification',
+        random_state=random_state,
     )
+
+    if feature_keys:
+        class_index = int(np.where(model.classes_ == predicted_class)[0][0])
+        explanation = explainer.explain_instance(
+            np.asarray(x_instance), model.predict_proba, labels=(class_index,), num_features=len(feature_names)
+        )
+        weights = dict(explanation.as_map()[class_index])
+        contributions = {name: float(weights[i]) for i, name in enumerate(feature_names)}
+        return {'predicted_class': predicted_class, 'contributions': contributions}
+
     explanation = explainer.explain_instance(np.asarray(x_instance), model.predict_proba)
 
     contributions = {label: float(weight) for label, weight in explanation.as_list()}
