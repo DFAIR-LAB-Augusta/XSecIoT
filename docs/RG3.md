@@ -136,3 +136,23 @@ runs `uv run python -m firce.experiments --preset rg3 --seeds 17 --modelVariant 
 **Study C.** `study_c.jsonl` reports on the SHAP `unknown`-group explanations, whichever explainer flag is set; it is empty when nothing is flagged.
 
 Like Study A, these numbers are provisional while known-train-05 is the calibration session.
+
+## 8. Study C scoring
+
+```
+make study-c-rg3
+```
+
+runs `uv run python -m firce.experiments --preset rg3 --seeds 17 --modelVariant feedforward --useMLP --ceType ice --studyB --studyBExplainer both --studyC --out datasets/RG3_derived/results`, the study-b-rg3 command plus `--studyC`. It also writes the Study A and Study B outputs for seed 17.
+
+**Claims.** Each report about a flagged flow is read for three claim fields: class, device and timing. Protocol is not a claim field. Each field gets one outcome: `correct`, `incorrect`, `unsupported` or `not_claimed` (the report does not say).
+
+**Truth sources.** Class is checked against the flow's own label and device against the flow's own device field. Timing is correct only when the claimed time lies strictly inside `[start_unix, end_unix]` of the ground-truth attack attempt that matches the flow's session tag and device. A timing claim for a flow that matches no attempt (normal traffic) is `unsupported`.
+
+**Naming numbers.** Two further checks score how the report names the flow: `novelty_call` (does the suggested label say unknown, compared with whether the flow's class is unseen) and `nearest_class` (is the named nearest class right). Each is true, false or null when the report makes no such claim.
+
+**Outputs.** Each row of `seed_<k>/study_c.jsonl` gains a `scores` key holding the result for each report type (`template`, and `llm` when present). `seed_<k>/study_c_summary.json` has one entry per report type with `n_rows`, `n_attempt_matched`, the `cls`, `device` and `timing` counts of each outcome, `novelty_call_accuracy` and `nearest_class_accuracy` (means over rows where the check applies). `n_attempt_matched` is the number of rows matched to a ground-truth attempt; a value of 0 for `template` means timing could not be checked.
+
+**dfair.** The dfair preset has labels but no attack logs, so timing is null (not scored) and the summary's timing counts are empty; class, device and novelty are still scored.
+
+**LLM reports.** The `llm` report is scored only when present (#137); otherwise its summary entry is null.
