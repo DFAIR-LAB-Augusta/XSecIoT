@@ -4,6 +4,8 @@ import json
 import subprocess
 import sys
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -47,6 +49,11 @@ def run_dir(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('d3_driver')
     csv = tmp / 'flows.csv'
     _make_csv(csv)
+    printed = _cli(tmp, csv, ['--seeds', '0', '1', '--studyBExplainer', 'both'], 'out')
+    return tmp, tmp / 'out' / 'dfair', printed
+
+
+def _cli(tmp, csv, extra, out):
     result = subprocess.run(
         [
             sys.executable,
@@ -56,17 +63,15 @@ def run_dir(tmp_path_factory):
             'dfair',
             '--dataPath',
             str(csv),
-            '--seeds',
-            '0',
-            '1',
             '--out',
-            str(tmp / 'out'),
+            str(tmp / out),
             '--studyB',
             '--studyBSamples',
             '3',
             '--studyC',
             '--modelVariant',
             'knn',
+            *extra,
         ],
         cwd=tmp,
         capture_output=True,
@@ -75,8 +80,7 @@ def run_dir(tmp_path_factory):
         check=False,
     )
     assert result.returncode == 0, result.stderr[-3000:]
-    printed = result.stdout.strip().splitlines()[-1]
-    return tmp, tmp / 'out' / 'dfair', printed
+    return result.stdout.strip().splitlines()[-1]
 
 
 def _run(run_dir):
@@ -120,6 +124,7 @@ def test_d3_driver_config_records_arguments(run_dir):
     assert config['study_b'] is True
     assert config['study_c'] is True
     assert config['study_b_samples'] == 3
+    assert config['study_b_explainer'] == 'both'
     assert config['git_sha']
     assert set(config['val_strategy']) == {'0', '1'}
     assert set(config['val_strategy'].values()) <= {'block', 'stratified'}
@@ -133,12 +138,28 @@ def test_d3_driver_config_records_first_flow_change_point_source(run_dir):
 def test_d3_driver_study_outputs(run_dir):
     path = _run(run_dir)
     study_b = json.loads((path / 'seed_0' / 'study_b.json').read_text())
-    assert 'latency_mean_seconds' in study_b
-    assert 1 <= study_b['n_explained'] <= 3
+    assert set(study_b) == {'shap', 'lime'}
+    for groups in study_b.values():
+        for group in ('known', 'unknown'):
+            assert {'latency_mean_seconds', 'faithfulness_fraction', 'faithfulness_k', 'n_explained'} <= set(
+                groups[group]
+            )
+    n_unknown = study_b['shap']['unknown']['n_explained']
+    assert 1 <= n_unknown <= 3
     reports = [json.loads(line) for line in (path / 'seed_0' / 'study_c.jsonl').read_text().splitlines()]
-    assert len(reports) == study_b['n_explained']
+    assert len(reports) == n_unknown
     assert all(report['template_report']['summary'] for report in reports)
     assert all(report['llm_report'] is None for report in reports)
+
+
+def test_d3_driver_lime_only_still_feeds_study_c(run_dir):
+    tmp, _, _ = run_dir
+    printed = _cli(tmp, tmp / 'flows.csv', ['--seeds', '0', '--studyBExplainer', 'lime'], 'out_lime')
+    seed_dir = Path(printed) / 'seed_0'
+    study_b = json.loads((seed_dir / 'study_b.json').read_text())
+    assert set(study_b) == {'lime'}
+    reports = (seed_dir / 'study_c.jsonl').read_text().splitlines()
+    assert 1 <= len(reports) <= 3
 
 
 def test_d3_driver_class_names_match_p_value_keys(run_dir):

@@ -81,19 +81,24 @@ def _study_bc(
     study_b: bool,
     study_c: bool,
     n_samples: int,
+    study_b_explainer: str,
     llm_backend: Any,
 ) -> None:
     names = _feature_names(runtime, stream.features.shape[1])
-    explained = explain_stream(runtime, stream.features, flags, names, n_samples, seed, ('shap',))
-    unknown = explained['explainers']['shap']['unknown']
-    explanations, rows = unknown['explanations'], unknown['rows']
+    selected = ('shap', 'lime') if study_b_explainer == 'both' else (study_b_explainer,)
+    computed = (*selected, 'shap') if study_c and 'shap' not in selected else selected
+    explained = explain_stream(runtime, stream.features, flags, names, n_samples, seed, computed)
     by_code = {str(c): name for c, name in zip(runtime.monitor.model.classes_, class_names, strict=True)}
-    for explanation in explanations:
-        explanation['predicted_class'] = by_code[str(explanation['predicted_class'])]
+    for groups in explained['explainers'].values():
+        for group in groups.values():
+            for explanation in group['explanations']:
+                explanation['predicted_class'] = by_code[str(explanation['predicted_class'])]
     if study_b:
         summary = summarize_groups(runtime.monitor.model, stream.features, names, explained)
-        _dump_json(seed_dir / 'study_b.json', summary['shap']['unknown'])
+        _dump_json(seed_dir / 'study_b.json', {e: summary[e] for e in selected})
     if study_c:
+        unknown = explained['explainers']['shap']['unknown']
+        explanations, rows = unknown['explanations'], unknown['rows']
         max_softmax = np.max(stream.probas, axis=1)
         contexts = [
             {'max_softmax': float(max_softmax[i]), 'tau': float(row['tau']), 'alpha': float(row['alpha'])} for i in rows
@@ -118,6 +123,7 @@ def run_experiment(
     study_b: bool = False,
     study_c: bool = False,
     study_b_samples: int = 50,
+    study_b_explainer: str = 'shap',
     llm_backend_type: str | None = None,
     llm_model_path: str | None = None,
 ) -> Path:
@@ -135,6 +141,7 @@ def run_experiment(
         study_b: Also explain flagged flows and write `seed_<k>/study_b.json`.
         study_c: Also write template reports to `seed_<k>/study_c.jsonl`.
         study_b_samples: Maximum flows explained per seed.
+        study_b_explainer: Explainers written to `study_b.json`: 'shap', 'lime' or 'both'.
         llm_backend_type: Local LLM backend type for Study C reports.
         llm_model_path: Model name or path for that backend.
 
@@ -212,6 +219,7 @@ def run_experiment(
                 study_b=study_b,
                 study_c=study_c,
                 n_samples=study_b_samples,
+                study_b_explainer=study_b_explainer,
                 llm_backend=llm_backend,
             )
 
@@ -227,6 +235,7 @@ def run_experiment(
         'use_mlp': use_mlp,
         'study_b': study_b,
         'study_b_samples': study_b_samples,
+        'study_b_explainer': study_b_explainer,
         'study_c': study_c,
         'llm_backend_type': llm_backend_type,
         'llm_model_path': llm_model_path,
