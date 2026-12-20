@@ -16,8 +16,7 @@ import pandas as pd
 from firce.experiments.scoring import build_runtime, score_frame
 from firce.experiments.split import split_device_time_blocks
 from firce.experiments.study_a import build_scores_frame, evaluate_seed_sessions, make_run_id, write_results
-from firce.experiments.study_bc import explain_stream, run_study_c
-from firce.novelty.evaluation import evaluate_explanation_utility
+from firce.experiments.study_bc import explain_stream, run_study_c, summarize_groups
 from firce.novelty.thresholds import FA_MODES
 
 if TYPE_CHECKING:
@@ -84,16 +83,16 @@ def _study_bc(
     n_samples: int,
     llm_backend: Any,
 ) -> None:
-    explanations, latencies, rows = explain_stream(
-        runtime, stream.features, flags, _feature_names(runtime, stream.features.shape[1]), n_samples, seed
-    )
+    names = _feature_names(runtime, stream.features.shape[1])
+    explained = explain_stream(runtime, stream.features, flags, names, n_samples, seed, ('shap',))
+    unknown = explained['explainers']['shap']['unknown']
+    explanations, rows = unknown['explanations'], unknown['rows']
     by_code = {str(c): name for c, name in zip(runtime.monitor.model.classes_, class_names, strict=True)}
     for explanation in explanations:
         explanation['predicted_class'] = by_code[str(explanation['predicted_class'])]
     if study_b:
-        utility = evaluate_explanation_utility(explanations, latencies)
-        utility['n_explained'] = len(explanations)
-        _dump_json(seed_dir / 'study_b.json', utility)
+        summary = summarize_groups(runtime.monitor.model, stream.features, names, explained)
+        _dump_json(seed_dir / 'study_b.json', summary['shap']['unknown'])
     if study_c:
         max_softmax = np.max(stream.probas, axis=1)
         contexts = [
