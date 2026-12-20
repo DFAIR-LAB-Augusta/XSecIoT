@@ -116,3 +116,23 @@ The class-aware modes pick one shared tau/alpha, not one per class. Only classes
 **Between-seed and between-session spread.** `<m>_std` in `summary.csv` is the between-seed std. `<m>_session_std` is the std across held-out sessions of each session's seed-mean; it is empty when `n_sessions` = 1 (today there is one held-out session). `n_sessions` counts the held-out sessions behind each row. The session columns exist for the `rg3` preset only.
 
 **`per_session.csv`.** The `rg3` preset also writes `per_session.csv` in the run directory, with the columns `seed`, `session_id`, `rule`, `target_fa`, `fa_mode` and `n_flows`, plus the stream-derived metrics for that session. There is one row per seed, held-out session, rule, target_fa and fa_mode. Per-session values cover stream-derived metrics only; calibration metrics such as `val_fa` are not split by session. Thresholds are calibrated once per seed and shared across sessions. The file is not written when the run has no sessions, and the `dfair` preset does not write it.
+
+## 7. Study B outputs
+
+```
+make study-b-rg3
+```
+
+runs `uv run python -m firce.experiments --preset rg3 --seeds 17 --modelVariant feedforward --useMLP --ceType ice --studyB --studyBExplainer both --out datasets/RG3_derived/results` (SHAP and LIME, one seed, primary model). Its runtime has not been measured. Study A runs in every driver invocation, so this target also writes the Study A outputs of section 6 for seed 17.
+
+**Layout.** `seed_<k>/study_b.json` is keyed explainer -> group -> metrics: `shap` and/or `lime` (`--studyBExplainer shap|lime|both`, default `shap`), each with `known` and `unknown`. Each group holds `latency_mean_seconds`, `latency_p50_seconds`, `latency_p95_seconds`, `latency_max_seconds`, `attribution_consistency_overall`, `attribution_consistency_by_class`, `faithfulness_mean_diff`, `faithfulness_fraction`, `faithfulness_n_ties`, `faithfulness_n`, `faithfulness_k` and `n_explained`.
+
+**Groups.** The flags come from the Study B/C row: the `combined` rule at the 0.05 target in `per_class` mode. `known` is a seeded uniform sample of the unflagged stream flows; `unknown` is the flagged flows. Each group explains at most n flows, with n = `--studyBSamples` (default 50). When nothing is flagged, `unknown` is empty: `n_explained` is 0, the latency, consistency and faithfulness metrics are null (`faithfulness_n_ties` and `faithfulness_n` are 0) and the by-class mapping is empty.
+
+**Faithfulness.** For each explained flow, the top-k features by absolute attribution and the k features with the lowest absolute attribution are each set in turn to the background median, and d is the absolute change in the predicted-class probability. A flow counts as faithful when d for the top set is strictly greater than d for the low set. `faithfulness_fraction` is the share of faithful flows, `faithfulness_mean_diff` the mean of d_top - d_low, and ties (d_top equal to d_low, for example both 0) are not faithful and are counted in `faithfulness_n_ties`. k = min(5, n_features // 2), recorded as `faithfulness_k`.
+
+**Latency.** The latency fields time the explainer call only, not the faithfulness predict calls.
+
+**Study C.** `study_c.jsonl` reports on the SHAP `unknown`-group explanations, whichever explainer flag is set; it is empty when nothing is flagged.
+
+Like Study A, these numbers are provisional while known-train-05 is the calibration session.
