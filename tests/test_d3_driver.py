@@ -36,7 +36,7 @@ def _make_csv(path, devices=3, n=600, seed=0):
             'timestamp': stamps.strftime('%d-%m-%Y %H:%M'),
         })
         for i, name in enumerate(FEATURES):
-            frame[name] = rng.random(n) * 10 + shift * (30 + 10 * i)
+            frame[name] = rng.random(n) * 10 + shift * (3 + i)
         frame['Label'] = labels
         frames.append(frame)
     pd.concat(frames, ignore_index=True).to_csv(path, index=False)
@@ -66,7 +66,7 @@ def run_dir(tmp_path_factory):
             '3',
             '--studyC',
             '--modelVariant',
-            'dt',
+            'knn',
         ],
         cwd=tmp,
         capture_output=True,
@@ -114,7 +114,7 @@ def test_d3_driver_writes_no_session_outputs(run_dir):
 def test_d3_driver_config_records_arguments(run_dir):
     config = json.loads((_run(run_dir) / 'config.json').read_text())
     assert config['seeds'] == [0, 1]
-    assert config['model_variant'] == 'dt'
+    assert config['model_variant'] == 'knn'
     assert config['fa_modes'] == list(FA_MODES)
     assert set(config['fa_excluded_classes']) == {'0', '1'}
     assert config['study_b'] is True
