@@ -3,7 +3,7 @@
 Pinned, offline model manifest for Study C LLM reports (#219).
 
 configs/llm/models.toml maps a short name to a hub id, a commit SHA, a licence
-and a dtype. Weights live in <root>/<name>, where root is FIRCE_LLM_MODEL_ROOT
+and a dtype (FIRCE_LLM_MANIFEST points at another manifest). Weights live in <root>/<name>, where root is FIRCE_LLM_MODEL_ROOT
 or <repo>/models, and are loaded offline at the pinned revision.
 
 CLI:
@@ -23,6 +23,7 @@ import tomllib
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 MANIFEST_PATH = _REPO_ROOT / 'configs' / 'llm' / 'models.toml'
 MODEL_ROOT_ENV = 'FIRCE_LLM_MODEL_ROOT'
+MANIFEST_ENV = 'FIRCE_LLM_MANIFEST'
 
 
 @dataclass(frozen=True)
@@ -40,8 +41,13 @@ def model_root() -> Path:
     return Path(override) if override else _REPO_ROOT / 'models'
 
 
-def load_manifest(path: Path = MANIFEST_PATH) -> dict[str, ModelEntry]:
-    with open(path, 'rb') as f:
+def manifest_path() -> Path:
+    override = os.environ.get(MANIFEST_ENV)
+    return Path(override) if override else MANIFEST_PATH
+
+
+def load_manifest(path: Path | None = None) -> dict[str, ModelEntry]:
+    with open(path or manifest_path(), 'rb') as f:
         raw = tomllib.load(f)['models']
     root = model_root()
     return {
@@ -57,11 +63,11 @@ def load_manifest(path: Path = MANIFEST_PATH) -> dict[str, ModelEntry]:
     }
 
 
-def model_names(path: Path = MANIFEST_PATH) -> list[str]:
+def model_names(path: Path | None = None) -> list[str]:
     return list(load_manifest(path))
 
 
-def get_model(name: str, path: Path = MANIFEST_PATH) -> ModelEntry:
+def get_model(name: str, path: Path | None = None) -> ModelEntry:
     manifest = load_manifest(path)
     if name not in manifest:
         raise ValueError(f'Unknown LLM model {name!r}; known names: {sorted(manifest)}')

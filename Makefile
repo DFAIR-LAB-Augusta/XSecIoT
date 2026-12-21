@@ -15,7 +15,7 @@ TARGET_IP ?= 192.168.1.0/24
 .PHONY: help sync sync-lean test clean \
         sim-bin sim-mc xseciot \
         bin-label mc-label capex-label merge \
-        overall-perf overall-scrape study-a-rg3 study-b-rg3 study-c-rg3
+        overall-perf overall-scrape study-a-rg3 study-b-rg3 study-c-rg3 study-c-llm-rg3
 
 help: 
 	@echo "Targets:"
@@ -147,3 +147,8 @@ study-b-rg3: ## Study B (SHAP and LIME) on the rg3 preset, seed 17, primary mode
 
 study-c-rg3: ## Study C (report scoring) on the rg3 preset, seed 17, primary model; Study B run included (about 13 min)
 	$(UV) run python -m firce.experiments --preset rg3 --seeds 17 --modelVariant feedforward --useMLP --ceType ice --studyB --studyBExplainer both --studyC --out datasets/RG3_derived/results
+
+SEEDS ?= 17
+RUN_ID ?=
+study-c-llm-rg3: ## Study C with four US-origin LLMs x three prompt strategies on rg3; run on Slurm (SEEDS, RUN_ID overridable)
+	$(UV) run python -m firce.experiments --preset rg3 --seeds $(SEEDS) --modelVariant feedforward --useMLP --ceType ice --studyB --studyBExplainer both --studyC --noveltyLlmModels phi4-mini olmo2-7b granite33-8b llama31-8b --noveltyPromptStrategies zero_shot few_shot cot $(if $(RUN_ID),--runId $(RUN_ID)) --out datasets/RG3_derived/results

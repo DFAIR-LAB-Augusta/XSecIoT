@@ -30,6 +30,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--studyC', action='store_true', help='Template (and LLM) reports')
     parser.add_argument('--noveltyLlmBackendType', default=None)
     parser.add_argument('--noveltyLlmModelPath', default=None)
+    parser.add_argument('--noveltyLlmModels', nargs='+', default=[], help='Manifest model names, one Study C arm each')
+    parser.add_argument(
+        '--noveltyPromptStrategies', nargs='+', choices=['zero_shot', 'few_shot', 'cot'], default=['zero_shot']
+    )
+    parser.add_argument('--runId', default=None, help='Reuse out/<preset>/<runId>, skipping finished LLM arms')
     return parser
 
 
@@ -53,6 +58,9 @@ def main(argv: list[str] | None = None) -> None:
         study_b_explainer=args.studyBExplainer,
         llm_backend_type=args.noveltyLlmBackendType,
         llm_model_path=args.noveltyLlmModelPath,
+        llm_models=args.noveltyLlmModels,
+        llm_strategies=args.noveltyPromptStrategies,
+        run_id=args.runId,
     )
     config = json.loads((run_dir / 'config.json').read_text())
     if config.get('provisional'):

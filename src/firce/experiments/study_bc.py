@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import gc
+import json
 import time
 
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -23,7 +26,8 @@ from firce.novelty.template_report import generate_template_report
 from firce.utils.config import ModelVariant
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
+    from pathlib import Path
 
     import pandas as pd
 
@@ -234,10 +238,10 @@ def score_study_c_records(
     held_out: Iterable[str],
 ) -> list[dict[str, Any]]:
     """
-    Score each Study C record's template and LLM report against its flow's truth.
+    Score each Study C record's template report and every LLM arm's report against its flow's truth.
 
     Args:
-        records: Outputs of `run_study_c`, one per explained stream row.
+        records: Outputs of `run_study_c`, one per explained stream row; `llm_reports` ({arm: report}) is optional.
         rows: Stream row index of each record.
         stream: Scored stream (`y_true`, `device`, `timestamp` and optional `session_id`).
         gt_windows: GT attempts (tag, device, start_unix, end_unix), or None without attack logs.
@@ -245,7 +249,7 @@ def score_study_c_records(
         held_out: Held-out class names.
 
     Returns:
-        One dict per record: `scores` ({'template', 'llm'}, llm None without an LLM report) and `attempt_span`.
+        One dict per record: `scores` ({'template', 'llm'}; llm is {arm: scores}, or None without LLM arms) and `attempt_span`.
     """
     held_out = list(held_out)
     classes = [*class_vocab, *held_out]
@@ -258,14 +262,20 @@ def score_study_c_records(
         truth = FlowTruth(
             true_label=str(stream.y_true[i]), device=device, attempt_span=span, gt_available=gt_windows is not None
         )
-        scores = {}
-        for kind in ('template', 'llm'):
-            report = record[f'{kind}_report']
-            scores[kind] = (
-                None
-                if report is None
-                else score_claims(extract_claims(report['raw_output'], classes, devices), truth, held_out)
+        scores: dict[str, Any] = {
+            'template': score_claims(
+                extract_claims(record['template_report']['raw_output'], classes, devices), truth, held_out
             )
+        }
+        arm_reports = record.get('llm_reports')
+        scores['llm'] = (
+            {
+                arm: score_claims(extract_claims(report['raw_output'], classes, devices), truth, held_out)
+                for arm, report in arm_reports.items()
+            }
+            if arm_reports
+            else None
+        )
         out.append({'scores': scores, 'attempt_span': span})
     return out
 
@@ -284,27 +294,104 @@ def _accuracy(values: list[bool | None]) -> float | None:
     return float(np.mean(scored)) if scored else None
 
 
-def summarize_study_c(scored: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """
-    Summarise scored Study C rows per report type.
+def _kind_stats(parts: list[tuple[dict[str, Any], tuple[float, float] | None]]) -> dict[str, Any]:
+    return {
+        'n_rows': len(parts),
+        'n_attempt_matched': sum(span is not None for _, span in parts),
+        'cls': _tally(score['cls'] for score, _ in parts),
+        'device': _tally(score['device'] for score, _ in parts),
+        'timing': _tally(score['timing'] for score, _ in parts),
+        'novelty_call_accuracy': _accuracy([score['novelty_call_correct'] for score, _ in parts]),
+        'nearest_class_accuracy': _accuracy([score['nearest_class_correct'] for score, _ in parts]),
+    }
 
-    Each report type ('template', 'llm'; llm is None without LLM reports) gets n_rows, n_attempt_matched, per-field
-    counts of correct/incorrect/unsupported/not_claimed (timing None when not scored) and the mean of
-    novelty_call_correct and nearest_class_correct over the rows where they are not None.
+
+def summarize_study_c(
+    scored: Sequence[dict[str, Any]], records: Sequence[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """
-    summary: dict[str, Any] = {}
-    for kind in ('template', 'llm'):
-        parts = [(s['scores'][kind], s['attempt_span']) for s in scored if s['scores'][kind] is not None]
-        if not parts and kind == 'llm':
-            summary[kind] = None
+    Summarise scored Study C rows: the template, and each LLM arm.
+
+    The template and every arm get n_rows, n_attempt_matched, per-field counts of
+    correct/incorrect/unsupported/not_claimed (timing None when not scored) and the mean of novelty_call_correct
+    and nearest_class_correct over the rows where they are not None. `llm` is {arm: those stats plus n_parsed and
+    paths ({path: count}), both from `records`' `llm_reports` when given}, or None without LLM arms.
+    """
+    template = [(s['scores']['template'], s['attempt_span']) for s in scored]
+    arms = list(dict.fromkeys(arm for s in scored for arm in (s['scores']['llm'] or {})))
+    llm: dict[str, Any] | None = None
+    if arms:
+        llm = {}
+        for arm in arms:
+            parts = [(s['scores']['llm'][arm], s['attempt_span']) for s in scored if arm in (s['scores']['llm'] or {})]
+            llm[arm] = _kind_stats(parts)
+            if records is not None:
+                reports = [r['llm_reports'][arm] for r in records if arm in (r.get('llm_reports') or {})]
+                llm[arm]['n_parsed'] = sum(bool(report.get('parsed', True)) for report in reports)
+                llm[arm]['paths'] = dict(Counter(report.get('path', 'n/a') for report in reports))
+    return {'template': _kind_stats(template), 'llm': llm}
+
+
+def _arm_file(seed_dir: Path, arm: dict[str, Any]) -> Path:
+    return seed_dir / 'study_c_llm' / f'{arm["model"]}__{arm["strategy"]}.jsonl'
+
+
+def _free_gpu_memory() -> None:
+    gc.collect()
+    import torch
+
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def run_llm_arms(
+    explanations: Sequence[dict[str, Any]],
+    contexts: Sequence[dict[str, float]],
+    known_classes: list[str],
+    arms: Sequence[dict[str, Any]],
+    seed_dir: Path,
+    load_backend: Callable[[str], Any],
+) -> dict[str, list[dict[str, Any]]]:
+    """
+    Generate claim reports for every arm, one resident model at a time, resuming from finished arm files.
+
+    Each arm's reports go to `seed_dir/study_c_llm/<model>__<strategy>.jsonl` as soon as the arm finishes. An arm
+    whose file exists is skipped, and a model with no pending arm is not loaded. The model is released before the
+    next one loads.
+
+    Args:
+        explanations: Flagged-flow explanations with `predicted_class` set.
+        contexts: Novelty context per explanation.
+        known_classes: The model's class names (never the held-out names).
+        arms: Dicts with `arm`, `model` and `strategy`.
+        seed_dir: The seed's results directory.
+        load_backend: Maps a manifest model name to a loaded backend.
+
+    Returns:
+        {arm: one report per explanation} for every arm whose file is present, in `arms` order.
+    """
+    from firce.novelty.llm_claims import generate_claim_report
+
+    for model in dict.fromkeys(a['model'] for a in arms):
+        pending = [a for a in arms if a['model'] == model and not _arm_file(seed_dir, a).exists()]
+        if not pending:
             continue
-        summary[kind] = {
-            'n_rows': len(parts),
-            'n_attempt_matched': sum(span is not None for _, span in parts),
-            'cls': _tally(score['cls'] for score, _ in parts),
-            'device': _tally(score['device'] for score, _ in parts),
-            'timing': _tally(score['timing'] for score, _ in parts),
-            'novelty_call_accuracy': _accuracy([score['novelty_call_correct'] for score, _ in parts]),
-            'nearest_class_accuracy': _accuracy([score['nearest_class_correct'] for score, _ in parts]),
-        }
-    return summary
+        backend = load_backend(model)
+        for arm in pending:
+            reports = [
+                generate_claim_report(backend, explanation, context, known_classes, arm['strategy'])
+                for explanation, context in zip(explanations, contexts, strict=True)
+            ]
+            path = _arm_file(seed_dir, arm)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix('.tmp')
+            tmp.write_text(''.join(json.dumps({'report': report}) + '\n' for report in reports))
+            tmp.replace(path)
+        del backend
+        _free_gpu_memory()
+    done: dict[str, list[dict[str, Any]]] = {}
+    for arm in arms:
+        path = _arm_file(seed_dir, arm)
+        if path.exists():
+            done[arm['arm']] = [json.loads(line)['report'] for line in path.read_text().splitlines()]
+    return done
