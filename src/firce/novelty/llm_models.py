@@ -50,17 +50,20 @@ def load_manifest(path: Path | None = None) -> dict[str, ModelEntry]:
     with open(path or manifest_path(), 'rb') as f:
         raw = tomllib.load(f)['models']
     root = model_root()
-    return {
-        name: ModelEntry(
+    entries = {}
+    for name, fields in raw.items():
+        revision = str(fields.get('revision', '')).strip()
+        if not revision:
+            raise ValueError(f'LLM model {name!r} has no pinned revision; set a commit SHA in the manifest')
+        entries[name] = ModelEntry(
             name=name,
             hub_id=fields['hub_id'],
-            revision=fields.get('revision', ''),
+            revision=revision,
             licence=fields['licence'],
             dtype=fields['dtype'],
             local_dir=root / name,
         )
-        for name, fields in raw.items()
-    }
+    return entries
 
 
 def model_names(path: Path | None = None) -> list[str]:

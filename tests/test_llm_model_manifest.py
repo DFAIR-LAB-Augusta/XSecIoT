@@ -38,3 +38,14 @@ def test_unknown_name_lists_known_names():
         get_model('gpt-9')
     for name in model_names():
         assert name in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    'revision_line', ['', 'revision = ""\n', 'revision = "   "\n'], ids=['missing', 'empty', 'blank']
+)
+def test_load_manifest_refuses_unpinned_revision(tmp_path, revision_line):
+    manifest = tmp_path / 'models.toml'
+    manifest.write_text(f'[models.tiny]\nhub_id = "local/tiny"\n{revision_line}licence = "mit"\ndtype = "float32"\n')
+    with pytest.raises(ValueError, match='tiny') as excinfo:
+        load_manifest(manifest)
+    assert 'revision' in str(excinfo.value)

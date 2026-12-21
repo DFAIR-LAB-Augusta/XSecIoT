@@ -210,7 +210,9 @@ def test_cli_runs_llm_arms_and_resumes(tmp_path):
     root = tmp_path / 'models'
     _save_tiny_checkpoint(root / 'tiny')
     manifest = tmp_path / 'models.toml'
-    manifest.write_text('[models.tiny]\nhub_id = "local/tiny"\nrevision = ""\nlicence = "mit"\ndtype = "float32"\n')
+    manifest.write_text(
+        '[models.tiny]\nhub_id = "local/tiny"\nrevision = "0123456789abcdef0123456789abcdef01234567"\nlicence = "mit"\ndtype = "float32"\n'
+    )
     env = {
         **os.environ,
         'FIRCE_LLM_MODEL_ROOT': str(root),
