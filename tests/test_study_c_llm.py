@@ -248,3 +248,27 @@ def test_cli_runs_llm_arms_and_resumes(tmp_path):
 
     run()
     assert {p.name: p.stat().st_mtime_ns for p in (seed_dir / 'study_c_llm').iterdir()} == stamps
+
+
+@pytest.mark.parametrize(
+    ['flag', 'value'],
+    [
+        ('--noveltyLlmModels', ['tiny']),
+        ('--noveltyPromptStrategies', ['cot']),
+        ('--noveltyLlmBackendType', ['hf']),
+        ('--noveltyLlmModelPath', ['/models/tiny']),
+    ],
+)
+def test_llm_flag_without_study_c_exits_with_error(flag, value, monkeypatch, capsys):
+    from firce.experiments import __main__ as cli
+
+    def fail(*args, **kwargs):
+        pytest.fail('run_experiment must not be reached')
+
+    monkeypatch.setattr(cli, 'run_experiment', fail)
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(['--preset', 'dfair', flag, *value])
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert '--studyC' in err
+    assert flag in err

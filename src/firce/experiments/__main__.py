@@ -31,16 +31,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--noveltyLlmBackendType', default=None)
     parser.add_argument('--noveltyLlmModelPath', default=None)
     parser.add_argument('--noveltyLlmModels', nargs='+', default=[], help='Manifest model names, one Study C arm each')
-    parser.add_argument(
-        '--noveltyPromptStrategies', nargs='+', choices=['zero_shot', 'few_shot', 'cot'], default=['zero_shot']
-    )
+    parser.add_argument('--noveltyPromptStrategies', nargs='+', choices=['zero_shot', 'few_shot', 'cot'], default=None)
     parser.add_argument('--runId', default=None, help='Reuse out/<preset>/<runId>, skipping finished LLM arms')
     return parser
 
 
 def main(argv: list[str] | None = None) -> None:
     """Parse arguments, run the experiment and print the run directory."""
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.studyC:
+        given = [
+            flag
+            for flag, value in (
+                ('--noveltyLlmModels', args.noveltyLlmModels),
+                ('--noveltyPromptStrategies', args.noveltyPromptStrategies),
+                ('--noveltyLlmBackendType', args.noveltyLlmBackendType),
+                ('--noveltyLlmModelPath', args.noveltyLlmModelPath),
+            )
+            if value
+        ]
+        if given:
+            parser.error(f'{", ".join(given)} only take effect with --studyC; add --studyC or drop the flag')
     preset = PRESETS[args.preset]
     if args.dataPath is not None:
         preset = dataclasses.replace(preset, path=str(args.dataPath.resolve()))
@@ -59,7 +71,7 @@ def main(argv: list[str] | None = None) -> None:
         llm_backend_type=args.noveltyLlmBackendType,
         llm_model_path=args.noveltyLlmModelPath,
         llm_models=args.noveltyLlmModels,
-        llm_strategies=args.noveltyPromptStrategies,
+        llm_strategies=args.noveltyPromptStrategies or ['zero_shot'],
         run_id=args.runId,
     )
     config = json.loads((run_dir / 'config.json').read_text())
