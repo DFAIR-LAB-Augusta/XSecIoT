@@ -1,0 +1,28 @@
+# Pinned US-origin instruct checkpoints for Study C LLM reports (#219).
+# revision is the full commit SHA resolved through HfApi().model_info(...).sha.
+# Weights are pre-downloaded with `python -m firce.novelty.llm_models fetch <name>`
+# and loaded offline from <FIRCE_LLM_MODEL_ROOT or <repo>/models>/<name>.
+
+[models.phi4-mini]
+hub_id = "microsoft/Phi-4-mini-instruct"
+revision = "cfbefacb99257ffa30c83adab238a50856ac3083"
+licence = "mit"
+dtype = "bfloat16"
+
+[models.olmo2-7b]
+hub_id = "allenai/OLMo-2-1124-7B-Instruct"
+revision = "470b1fba1ae01581f270116362ee4aa1b97f4c84"
+licence = "apache-2.0"
+dtype = "bfloat16"
+
+[models.granite33-8b]
+hub_id = "ibm-granite/granite-3.3-8b-instruct"
+revision = "51dd4bc2ade4059a6bd87649d68aa11e4fb2529b"
+licence = "apache-2.0"
+dtype = "bfloat16"
+
+[models.llama31-8b]
+hub_id = "meta-llama/Llama-3.1-8B-Instruct"
+revision = "0e9e39f249a16976918f6564b8830bc894c89659"
+licence = "llama3.1"
+dtype = "bfloat16"
