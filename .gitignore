@@ -180,3 +180,6 @@ results/
 
 # Pre-downloaded LLM weights (see configs/llm/models.toml)
 models/
+
+# Slurm job logs
+logs/slurm/

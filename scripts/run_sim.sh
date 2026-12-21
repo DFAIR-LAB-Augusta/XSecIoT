@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Also launched on Slurm via scripts/slurm/submit.sh binary-sweep (legacy entry point: scripts/slurm.sh).
 
 set -euo pipefail
 
