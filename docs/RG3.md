@@ -151,8 +151,47 @@ runs `uv run python -m firce.experiments --preset rg3 --seeds 17 --modelVariant 
 
 **Naming numbers.** Two further checks score how the report names the flow: `novelty_call` (does the suggested label say unknown, compared with whether the flow's class is unseen) and `nearest_class` (is the named nearest class right). Each is true, false or null when the report makes no such claim.
 
-**Outputs.** Each row of `seed_<k>/study_c.jsonl` gains a `scores` key holding the result for each report type (`template` and `llm`; `llm` is null when absent). `seed_<k>/study_c_summary.json` has one entry per report type with `n_rows`, `n_attempt_matched`, the `cls`, `device` and `timing` counts of each outcome, `novelty_call_accuracy` and `nearest_class_accuracy` (means over rows where the check applies). `n_attempt_matched` is the number of rows matched to a ground-truth attempt; a value of 0 means no row had a matching attempt: without ground-truth attack logs timing is not scored, and with them every timing claim scores `unsupported`.
+**Outputs.** Each row of `seed_<k>/study_c.jsonl` gains a `scores` key holding the result for each report type: `template`, and `llm`, a map keyed by arm (`<model>:<strategy>`), or null when no LLM arm ran. `seed_<k>/study_c_summary.json` has a `template` entry with `n_rows`, `n_attempt_matched`, the `cls`, `device` and `timing` counts of each outcome, `novelty_call_accuracy` and `nearest_class_accuracy` (means over rows where the check applies). Its `llm` entry is null without arms, otherwise a map keyed `<model>:<strategy>` whose values hold the same statistics plus `n_parsed` (reports that parsed as valid JSON) and `paths` (how many reports took each generation path: `outlines`, `fallback` or `unparsed`). `n_attempt_matched` is the number of rows matched to a ground-truth attempt; a value of 0 means no row had a matching attempt: without ground-truth attack logs timing is not scored, and with them every timing claim scores `unsupported`.
 
 **dfair.** The dfair preset has labels but no attack logs, so timing is null (not scored) and the summary's timing is null; class, device and novelty are still scored.
 
-**LLM reports.** The `llm` report is scored only when present (#137); otherwise its summary entry is null.
+**LLM reports.** Each arm is scored only when present; otherwise `llm` is null. Section 9 describes how the arms are built. Each finished arm is written to `seed_<k>/study_c_llm/<model>__<strategy>.jsonl`, and `config.json` records the arms as `llm_arms` (arm, model, hub id, revision, dtype and strategy). `--runId <id>` reuses the run directory `<out>/rg3/<id>` instead of making a new one; a model with no unfinished arm is not loaded and an arm whose file exists is skipped, so an interrupted run resumes where it stopped.
+
+```
+make study-c-llm-rg3
+```
+
+adds `--noveltyLlmModels phi4-mini olmo2-7b granite33-8b llama31-8b --noveltyPromptStrategies zero_shot few_shot cot` to the study-c-rg3 command (`SEEDS` and `RUN_ID` are overridable). It is a real-model run, so it runs on Slurm through `scripts/slurm/submit.sh study-c-llm`; see `scripts/README.md`.
+
+## 9. Study C LLM reports
+
+**Prompt inputs.** The prompt gives the model only the flow's top predicted class, the top-5 SHAP contributions (feature name and signed value), the max softmax, tau and alpha, and the model's known-class list (the classes it was trained on, never the held-out names).
+
+**Withheld.** Device, time, IP and payload are never in the prompt. This is the governance note in `llm_reporting`: only flow-level numeric features and novelty-signal scalars reach a model, so no identifying or raw event data leaves the pipeline. The consequence is by design: a report cannot name a device or a time, so those claims score `not_claimed`. The LLM arms are compared with the template on class, novelty call and nearest class.
+
+**Fields asked for.** The model returns one JSON object with `summary` (one sentence), `suggested_label` (a short phrase), `nearest_class` (one of the known classes) and `novelty_call` (`known` or `unknown`). The `cot` strategy also asks for `reasoning`, written first. Generation is grammar-constrained through outlines, so `nearest_class` and `novelty_call` cannot leave their vocabularies. If outlines fails, the same prompt is generated plainly, the first JSON object is validated against the same schema, and a report that still fails is kept as raw text and marked unparsed.
+
+**Rendering.** The validated JSON is rendered to text lines (`Nearest class:`, `Novelty call:`, `suggested_label:`, `Summary:`, and `Reasoning:` for cot). When the call is `unknown` the suggested label leads with "Unknown", so the #211 claim extractor reads the novelty call and nearest class from the same text as for the template.
+
+**Checkpoints.** Four instruct models are pinned in `configs/llm/models.toml`, each by hub id and full commit SHA:
+
+| Name | Hub id | Licence | Pinned SHA (first 8) |
+| --- | --- | --- | --- |
+| `phi4-mini` | `microsoft/Phi-4-mini-instruct` | MIT | `cfbefacb` |
+| `olmo2-7b` | `allenai/OLMo-2-1124-7B-Instruct` | Apache-2.0 | `470b1fba` |
+| `granite33-8b` | `ibm-granite/granite-3.3-8b-instruct` | Apache-2.0 | `51dd4bc2` |
+| `llama31-8b` | `meta-llama/Llama-3.1-8B-Instruct` | Llama 3.1 | `0e9e39f2` |
+
+**US origin.** Only US-origin checkpoints are used, because the university may not allow models from other origins. A change of checkpoints is a change to the manifest, not to code.
+
+**Offline loading.** Weights are loaded from a local directory (`models/<name>`, or under `FIRCE_LLM_MODEL_ROOT`) with `local_files_only` and `HF_HUB_OFFLINE=1`, and `trust_remote_code` is off, so a run never reaches the network and never executes code from a model repository. Each model must load with the library's own architectures.
+
+**Pre-fetch.** On a node with network access, run `uv run python -m firce.novelty.llm_models fetch phi4-mini olmo2-7b granite33-8b llama31-8b`. The fetch downloads each model at its pinned revision.
+
+**Llama licence.** The Llama 3.1 weights are gated: the Hugging Face account behind `HF_TOKEN` must have accepted the Llama licence before the fetch. Results that use the model carry the attribution "Built with Llama".
+
+**Prompt delivery.** The prompt is wrapped with the tokenizer's chat template (`apply_chat_template`, generation prompt added) before it is sent, and models run in bf16.
+
+**Strategies.** `zero_shot` gives the instruction alone. `few_shot` adds two worked examples whose answers match their inputs. `cot` asks for a short `reasoning` field before the other fields. The final comparison runs all three strategies for all four models, one arm for each pair.
+
+**Seeds.** The per-seed summaries are combined with `uv run python -m firce.experiments.aggregate_study_c`, which compares each arm with the template across seeds.

@@ -36,7 +36,8 @@ scripts/
 ├── scanner.py                # Network/device scanning utility
 ├── run_sim.sh                # FIRCE simulation wrapper
 ├── run_xseciot.sh            # End-to-end pipeline launcher
-├── slurm.sh                  # SLURM job script for HPC execution
+├── slurm.sh                  # Legacy SLURM wrapper (see slurm/submit.sh)
+├── slurm/                    # submit.sh launcher + job.sbatch for every simulation type
 └── README.md
 ```
 
@@ -189,13 +190,41 @@ Scripts assume schemas produced by FIRCE pipelines.
 
 ## HPC Usage (SLURM)
 
-The `slurm.sh` script provides a template for running experiments on SLURM-managed systems.
+`scripts/slurm/submit.sh` is the one entry point for every simulation type; `scripts/slurm/job.sbatch` is the job body it submits. `scripts/slurm.sh` is the legacy binary-sweep wrapper with hardcoded paths.
 
-You should:
+### Setup (once per clone)
 
-* adjust resource requests (CPU/GPU/memory)
-* update dataset paths
-* ensure `uv` is available in the environment
+1. `make sync-lean` (torch + dev, no xgboost).
+2. Copy `datasets/RG3` into the clone.
+3. On a node with network access, pre-fetch the LLM weights: `uv run python -m firce.novelty.llm_models fetch phi4-mini olmo2-7b granite33-8b llama31-8b`. Llama needs an HF token (`HF_TOKEN`) whose account accepted the Llama licence. Jobs run with `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`.
+
+### Submitting
+
+```bash
+scripts/slurm/submit.sh [--seeds 17 42 67 92 117] [--runPrefix P] [--dry-run] PROFILE [PROFILE...]
+scripts/slurm/submit.sh [--seeds ...] [--gpu] custom -- <firce.experiments args>
+```
+
+| Profile | Runs | GPU | Default time |
+| --- | --- | --- | --- |
+| `study-a` | `study-a-rg3` flags | no | 6h |
+| `study-b` | `study-b-rg3` flags | no | 6h |
+| `study-c` | `study-c-rg3` flags | no | 6h |
+| `study-c-llm` | `study-c-llm-rg3` flags (4 models x 3 strategies) | 1 | 24h |
+| `binary-sweep` | `bash scripts/run_sim.sh` (single job, no array) | 1 | 7 days |
+| `custom` | your `firce.experiments` args | with `--gpu` | 6h |
+
+All use the primary model (`--modelVariant feedforward --useMLP --ceType ice`). Several profiles can go in one call. `--dry-run` prints each `sbatch` command and submits nothing.
+
+Seed profiles submit one array task per seed (default 17 42 67 92 117), throttled to three concurrent tasks (`--array=0-4%3`). Each task runs `--seeds <seed>` in its own run directory. Logs go to `logs/slurm/%x_%A_%a.out`.
+
+### Overrides
+
+Defaults are partition `batch`, 10 CPUs, 64G. Override with `SLURM_PARTITION`, `SLURM_CPUS`, `SLURM_MEM`, `SLURM_TIME`; `XSECIOT_ROOT` sets the directory the job runs in (default: the submit directory).
+
+### Resuming
+
+`study-c-llm` passes `--runId <prefix>-seed<seed>`; the prefix defaults to `study-c-llm-<YYYYMMDD>`. Resubmit with the same `--runPrefix` to resume each seed's run directory and skip finished LLM arms.
 
 ---
 

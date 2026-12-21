@@ -56,9 +56,15 @@ class TransformersLocalBackend:
         self.tokenizer = tokenizer
 
     @classmethod
-    def from_pretrained(cls, model_name_or_path: str, device: Optional[str] = None) -> 'TransformersLocalBackend':
+    def from_pretrained(
+        cls,
+        model_name_or_path: str,
+        device: Optional[str] = None,
+        revision: Optional[str] = None,
+        dtype: Optional[str] = None,
+    ) -> 'TransformersLocalBackend':
         """
-        Load any local checkpoint directory (or hub model name) in HF format.
+        Load a local checkpoint directory in HF format, offline and without remote code.
 
         A future user-trained SFT/KD checkpoint saved via model.save_pretrained(path) /
         tokenizer.save_pretrained(path) loads through this exact same path, with
@@ -66,13 +72,27 @@ class TransformersLocalBackend:
         """
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        model = AutoModelForCausalLM.from_pretrained(model_name_or_path)
-        tokenizer = AutoTokenizer.from_pretrained(model_name_or_path)
+        load_kwargs = {
+            'local_files_only': True,
+            'trust_remote_code': False,
+            'revision': revision,
+            'dtype': dtype,
+        }
+        model = AutoModelForCausalLM.from_pretrained(model_name_or_path, **load_kwargs)
+        tokenizer = AutoTokenizer.from_pretrained(model_name_or_path, **load_kwargs)
         return cls(model, tokenizer, device=device)
 
     @torch.no_grad()
     def generate(self, prompt: str, max_new_tokens: int = 128) -> str:
-        inputs = self.tokenizer(prompt, return_tensors='pt').to(self.device)
+        if getattr(self.tokenizer, 'chat_template', None):
+            inputs = self.tokenizer.apply_chat_template(
+                [{'role': 'user', 'content': prompt}],
+                add_generation_prompt=True,
+                return_tensors='pt',
+                return_dict=True,
+            ).to(self.device)
+        else:
+            inputs = self.tokenizer(prompt, return_tensors='pt').to(self.device)
         output_ids = self.model.generate(
             **inputs,
             max_new_tokens=max_new_tokens,

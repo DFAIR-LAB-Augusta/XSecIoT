@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Legacy single-job wrapper (hardcoded paths); prefer scripts/slurm/submit.sh.
 #SBATCH -p batch
 #SBATCH --job-name=xseciot-sweep
 #SBATCH --gres=gpu:1
