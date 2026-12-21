@@ -208,7 +208,15 @@ def run_experiment(
 
     Returns:
         The run directory.
+
+    Raises:
+        ValueError: `llm_backend_type` and `llm_models` are both set (the legacy backend would stay on the GPU
+            beside each manifest model), or `out_root` is inside the protected data root.
     """
+    if llm_backend_type is not None and llm_models:
+        raise ValueError(
+            'llm_backend_type and llm_models cannot be combined: use the legacy backend or manifest models'
+        )
     if held_out is not None:
         preset = dataclasses.replace(preset, held_out=tuple(held_out))
     if preset.protected_root is not None:

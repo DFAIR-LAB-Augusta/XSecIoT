@@ -53,6 +53,8 @@ def main(argv: list[str] | None = None) -> None:
         ]
         if given:
             parser.error(f'{", ".join(given)} only take effect with --studyC; add --studyC or drop the flag')
+    elif args.noveltyLlmBackendType is not None and args.noveltyLlmModels:
+        parser.error('--noveltyLlmBackendType and --noveltyLlmModels cannot be combined')
     preset = PRESETS[args.preset]
     if args.dataPath is not None:
         preset = dataclasses.replace(preset, path=str(args.dataPath.resolve()))
