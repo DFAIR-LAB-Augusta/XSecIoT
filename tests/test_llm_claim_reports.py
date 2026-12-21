@@ -127,3 +127,13 @@ def test_schema_violation_from_outlines_falls_back(monkeypatch):
     result = generate_claim_report(backend, XAI, CTX, KNOWN, 'zero_shot')
     assert result['path'] == 'fallback'
     assert result['parsed'] is True
+
+
+def test_few_shot_examples_match_their_answers():
+    prompt = build_claim_prompt(XAI, CTX, ['Benign', 'PortScan'], 'few_shot')
+    blocks = prompt.split('Example:\n')[1:]
+    assert len(blocks) == 2
+    for block in blocks:
+        predicted = block.split("Model's top predicted class:")[1].splitlines()[0].strip()
+        answer = json.loads(next(line for line in block.splitlines() if line.startswith('{')))
+        assert predicted == answer['nearest_class']

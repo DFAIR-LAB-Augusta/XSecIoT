@@ -26,15 +26,13 @@ from firce.novelty.llm_reporting import _VALID_STRATEGIES, LocalLLMBackend, _for
 logger = logging.getLogger(__name__)
 
 _TOP_K = 5
-_EXAMPLE_CONTEXTS = (
-    (
-        {'predicted_class': 'class A', 'contributions': {'flow_duration': 1.2, 'tot_fwd_pkt': -0.1}},
-        {'max_softmax': 0.91, 'tau': 0.6, 'alpha': 0.3},
-    ),
-    (
-        {'predicted_class': 'class B', 'contributions': {'tot_fwd_pkt': 2.1, 'flow_duration': -0.9}},
-        {'max_softmax': 0.41, 'tau': 0.6, 'alpha': 0.3},
-    ),
+_EXAMPLE_CONTRIBUTIONS = (
+    {'flow_duration': 1.2, 'tot_fwd_pkt': -0.1},
+    {'tot_fwd_pkt': 2.1, 'flow_duration': -0.9},
+)
+_EXAMPLE_NOVELTY = (
+    {'max_softmax': 0.91, 'tau': 0.6, 'alpha': 0.3},
+    {'max_softmax': 0.41, 'tau': 0.6, 'alpha': 0.3},
 )
 
 
@@ -106,7 +104,10 @@ def build_claim_prompt(
             ),
         )
         examples_block = 'Here are two worked examples of the expected response:\n\n'
-        for (example_xai, example_context), answer in zip(_EXAMPLE_CONTEXTS, answers, strict=True):
+        for predicted, contributions, example_context, answer in zip(
+            (known, other), _EXAMPLE_CONTRIBUTIONS, _EXAMPLE_NOVELTY, answers, strict=True
+        ):
+            example_xai = {'predicted_class': predicted, 'contributions': contributions}
             examples_block += (
                 'Example:\n' + _format_context_block(example_xai, example_context, _TOP_K) + answer + '\n\n'
             )
