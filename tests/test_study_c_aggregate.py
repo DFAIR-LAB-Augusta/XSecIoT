@@ -27,7 +27,7 @@ def _run(root: Path, name: str, seed: int, summary: dict[str, Any], sha: str = '
     run = root / name
     (run / f'seed_{seed}').mkdir(parents=True)
     (run / f'seed_{seed}' / 'study_c_summary.json').write_text(json.dumps(summary))
-    arms = [{'arm': 'm1:cot', 'model': 'm1', 'strategy': 'cot'}]
+    arms = [{'arm': 'm1:cot', 'model': 'm1', 'hub_id': 'org/fixture-model-xyz', 'strategy': 'cot'}]
     (run / 'config.json').write_text(json.dumps({'seeds': [seed], 'git_sha': sha, 'llm_arms': arms}))
     return run
 
@@ -84,6 +84,11 @@ def test_174_draft(runs: list[Path], tmp_path: Path) -> None:
     text = (out / 'study_c_174_comment.md').read_text()
     assert 'abc123' in text
     assert 'm1' in text
+    assert 'org/fixture-model-xyz' in text
+    template_row = next(line for line in text.splitlines() if line.startswith('| template |'))
+    assert '| 20 (1: 10, 2: 10) | n/a |' in template_row
+    m1_row = next(line for line in text.splitlines() if line.startswith('| m1:cot |'))
+    assert '| 20 (1: 10, 2: 10) | 19/20 (1: 9/10, 2: 10/10) |' in m1_row
     assert 'Seeds: 1, 2' in text
     assert '| m1:cot |' in text
     assert (

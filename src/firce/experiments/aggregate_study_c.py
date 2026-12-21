@@ -112,6 +112,7 @@ def aggregate(runs: Sequence[dict[str, Any]]) -> dict[str, Any]:
             'seed': run['seed'],
             'git_sha': run['config'].get('git_sha'),
             'models': sorted({a['model'] for a in run['config'].get('llm_arms', [])}),
+            'hub_ids': sorted({a['hub_id'] for a in run['config'].get('llm_arms', []) if a.get('hub_id')}),
             'arms': [a['arm'] for a in run['config'].get('llm_arms', [])],
         }
         for run in runs
@@ -132,15 +133,32 @@ def _cell(metric: dict[str, Any], seeds: Sequence[int]) -> str:
     )
 
 
+def _rows_cell(data: dict[str, Any]) -> str:
+    n_rows = data['n_rows']
+    if not n_rows:
+        return 'n/a'
+    per_seed = ', '.join(f'{s}: {n}' for s, n in n_rows.items())
+    return f'{sum(n_rows.values())} ({per_seed})'
+
+
+def _parsed_cell(data: dict[str, Any]) -> str:
+    n_rows, n_parsed = data['n_rows'], data['n_parsed']
+    if not n_rows or any(n is None for n in n_parsed.values()):
+        return 'n/a'
+    per_seed = ', '.join(f'{s}: {n_parsed[s]}/{n}' for s, n in n_rows.items())
+    return f'{sum(n_parsed.values())}/{sum(n_rows.values())} ({per_seed})'
+
+
 def render_table(comparison: dict[str, Any]) -> str:
-    """Render the comparison as a Markdown table, one row per arm and one column per metric."""
+    """Render the comparison as a Markdown table, one row per arm; row counts come before the metric columns."""
     seeds = comparison['seeds']
-    header = ['arm', 'seeds missing', *METRICS]
+    header = ['arm', 'seeds missing', 'n_rows', 'n_parsed/n_rows', *METRICS]
     lines = ['| ' + ' | '.join(header) + ' |', '|' + '---|' * len(header)]
     for arm, data in comparison['arms'].items():
         missing = ', '.join(map(str, data['seeds_missing'])) or '-'
         cells = [_cell(data['metrics'][m], seeds) for m in METRICS]
-        lines.append('| ' + ' | '.join([arm, missing, *cells]) + ' |')
+        counts = [_rows_cell(data), _parsed_cell(data)]
+        lines.append('| ' + ' | '.join([arm, missing, *counts, *cells]) + ' |')
     return '\n'.join(lines) + '\n'
 
 
@@ -157,6 +175,7 @@ def render_174_comment(comparison: dict[str, Any]) -> str:
     """Draft the #174 comment. Nothing is posted; the user reviews it first."""
     runs = '\n'.join(
         f'- seed {r["seed"]}: git {r["git_sha"] or "unknown"}, models: {", ".join(r["models"]) or "none"}'
+        f' (checkpoints: {", ".join(r["hub_ids"]) or "none"})'
         for r in comparison['runs']
     )
     return (
