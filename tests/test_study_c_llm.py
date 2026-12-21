@@ -257,6 +257,8 @@ def test_cli_runs_llm_arms_and_resumes(tmp_path):
         ('--noveltyPromptStrategies', ['cot']),
         ('--noveltyLlmBackendType', ['hf']),
         ('--noveltyLlmModelPath', ['/models/tiny']),
+        ('--noveltyLlmBackendType', ['']),
+        ('--noveltyLlmModelPath', ['']),
     ],
 )
 def test_llm_flag_without_study_c_exits_with_error(flag, value, monkeypatch, capsys):

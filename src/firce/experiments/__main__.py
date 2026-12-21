@@ -43,13 +43,13 @@ def main(argv: list[str] | None = None) -> None:
     if not args.studyC:
         given = [
             flag
-            for flag, value in (
-                ('--noveltyLlmModels', args.noveltyLlmModels),
-                ('--noveltyPromptStrategies', args.noveltyPromptStrategies),
-                ('--noveltyLlmBackendType', args.noveltyLlmBackendType),
-                ('--noveltyLlmModelPath', args.noveltyLlmModelPath),
+            for flag, dest in (
+                ('--noveltyLlmModels', 'noveltyLlmModels'),
+                ('--noveltyPromptStrategies', 'noveltyPromptStrategies'),
+                ('--noveltyLlmBackendType', 'noveltyLlmBackendType'),
+                ('--noveltyLlmModelPath', 'noveltyLlmModelPath'),
             )
-            if value
+            if getattr(args, dest) != parser.get_default(dest)
         ]
         if given:
             parser.error(f'{", ".join(given)} only take effect with --studyC; add --studyC or drop the flag')
