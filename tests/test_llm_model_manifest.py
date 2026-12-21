@@ -41,7 +41,9 @@ def test_unknown_name_lists_known_names():
 
 
 @pytest.mark.parametrize(
-    'revision_line', ['', 'revision = ""\n', 'revision = "   "\n'], ids=['missing', 'empty', 'blank']
+    'revision_line',
+    ['', 'revision = ""\n', 'revision = "   "\n', 'revision = "main"\n', 'revision = "abc1234"\n'],
+    ids=['missing', 'empty', 'blank', 'branch', 'short-sha'],
 )
 def test_load_manifest_refuses_unpinned_revision(tmp_path, revision_line):
     manifest = tmp_path / 'models.toml'
@@ -49,3 +51,12 @@ def test_load_manifest_refuses_unpinned_revision(tmp_path, revision_line):
     with pytest.raises(ValueError, match='tiny') as excinfo:
         load_manifest(manifest)
     assert 'revision' in str(excinfo.value)
+
+
+def test_load_manifest_accepts_full_commit_sha(tmp_path):
+    sha = 'A1b2c3d4e5' * 4
+    manifest = tmp_path / 'models.toml'
+    manifest.write_text(
+        f'[models.tiny]\nhub_id = "local/tiny"\nrevision = "{sha}"\nlicence = "mit"\ndtype = "float32"\n'
+    )
+    assert load_manifest(manifest)['tiny'].revision == sha
