@@ -44,6 +44,7 @@ def _build_config_from_args(args) -> SimulationConfig:
         ce_type=args.ceType,
         chunk_size=args.chunk_size,
         debug=args.debug,
+        drift_threshold=args.driftThreshold,
         flows_path=args.flows_file,
         held_out=tuple(args.heldOut),
         is_unsw=args.unsw,

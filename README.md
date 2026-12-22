@@ -139,7 +139,7 @@ uv run firce \
 ### Run full pipeline
 
 ```bash
-bash scripts/run_xseciot.sh
+bash scripts/legacy/run_xseciot.sh
 ```
 
 ---

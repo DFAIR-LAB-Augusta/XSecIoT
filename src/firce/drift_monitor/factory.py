@@ -22,6 +22,7 @@ def build_monitor(
             ce_type=config.ce_type,
             model=model,
             significance_controller=significance_controller,
+            drift_threshold=config.drift_threshold,
             **config.ce_kwargs,
         )
 

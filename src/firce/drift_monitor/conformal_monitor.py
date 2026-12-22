@@ -21,8 +21,10 @@ class ConformalDriftMonitor:
         ce_type: CEType,
         model: Any,
         significance_controller: AdaptiveSignificanceController | None = None,
+        drift_threshold: float = 0.0,
         **ce_kwargs: Any,
     ) -> None:
+        self._drift_threshold = drift_threshold
         self._evaluator = ConformalEvaluator(
             ce_type,
             model,
@@ -52,12 +54,14 @@ class ConformalDriftMonitor:
 
     def detect(self, X: np.ndarray) -> DriftDetectionResult:
         flags = np.asarray(self._evaluator.detect_drift(X), dtype=bool).reshape(-1)
+        flagged_fraction = float(flags.mean()) if len(flags) else 0.0
         return DriftDetectionResult(
             row_flags=flags,
-            chunk_drift=bool(flags.any()),
+            chunk_drift=bool(flags.any()) if self._drift_threshold <= 0.0 else flagged_fraction > self._drift_threshold,
             scores=None,
             metadata={
                 'drift_count': int(flags.sum()),
                 'chunk_size': int(len(flags)),
+                'flagged_fraction': flagged_fraction,
             },
         )
