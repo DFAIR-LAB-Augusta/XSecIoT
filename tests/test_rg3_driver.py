@@ -150,7 +150,19 @@ def test_run_experiment_without_gt_windows_records_first_flow(tmp_path, rg3_setu
         return dataclasses.replace(split_rg3_sessions(data, preset, seed), gt_windows=None)
 
     run_dir = run_experiment(dataclasses.replace(preset, splitter=splitter), [0], tmp_path / 'out')
-    assert json.loads((run_dir / 'config.json').read_text())['change_point_source'] == 'first_flow'
+    assert json.loads((run_dir / 'config.json').read_text())['change_point_source'] == {'0': 'first_flow'}
+
+
+def test_run_experiment_records_change_point_source_per_seed(tmp_path, rg3_setup):
+    _, _, preset = rg3_setup
+
+    def splitter(data, preset, seed):
+        split = split_rg3_sessions(data, preset, seed)
+        return split if seed == 0 else dataclasses.replace(split, gt_windows=None)
+
+    run_dir = run_experiment(dataclasses.replace(preset, splitter=splitter), [0, 1], tmp_path / 'out')
+    config = json.loads((run_dir / 'config.json').read_text())
+    assert config['change_point_source'] == {'0': 'gt_log', '1': 'first_flow'}
 
 
 def test_run_experiment_one_seed(tmp_path, rg3_setup):
@@ -163,7 +175,7 @@ def test_run_experiment_one_seed(tmp_path, rg3_setup):
     assert isinstance(config['peak_rss_kb'], int | float)
     assert config['peak_rss_kb'] > 0
     assert config['val_strategy'] == {'0': 'session'}
-    assert config['change_point_source'] == 'gt_log'
+    assert config['change_point_source'] == {'0': 'gt_log'}
     assert config['loader_report']['gt_attempts'] == {'he': 1}
     assert (run_dir / 'summary.csv').stat().st_size > 0
 

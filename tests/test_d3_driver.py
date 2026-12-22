@@ -132,7 +132,7 @@ def test_d3_driver_config_records_arguments(run_dir):
 
 def test_d3_driver_config_records_first_flow_change_point_source(run_dir):
     config = json.loads((_run(run_dir) / 'config.json').read_text())
-    assert config['change_point_source'] == 'first_flow'
+    assert config['change_point_source'] == {'0': 'first_flow', '1': 'first_flow'}
 
 
 def test_d3_driver_study_outputs(run_dir):

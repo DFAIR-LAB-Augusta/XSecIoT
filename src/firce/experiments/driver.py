@@ -253,7 +253,7 @@ def run_experiment(
     scores: dict[int, pd.DataFrame] = {}
     per_session: dict[int, list[dict[str, Any]]] = {}
     val_strategies: dict[int, str] = {}
-    change_point_source = 'first_flow'
+    change_point_sources: dict[int, str] = {}
     fa_excluded: dict[str, dict[str, list[str]]] = {}
     for seed in seeds:
         split = (
@@ -262,8 +262,7 @@ def run_experiment(
             else split_device_time_blocks(data, preset, seed)
         )
         val_strategies[seed] = split.val_strategy
-        if split.gt_windows is not None:
-            change_point_source = 'gt_log'
+        change_point_sources[seed] = 'first_flow' if split.gt_windows is None else 'gt_log'
         seed_dir = run_dir / f'seed_{seed}'
         runtime = build_runtime(
             split.train.drop(columns='provenance', errors='ignore'),
@@ -331,7 +330,7 @@ def run_experiment(
         'llm_model_path': llm_model_path,
         'git_sha': _git_sha(),
         'val_strategy': {str(seed): strategy for seed, strategy in val_strategies.items()},
-        'change_point_source': change_point_source,
+        'change_point_source': {str(seed): source for seed, source in change_point_sources.items()},
         'fa_modes': list(FA_MODES),
         'fa_excluded_classes': fa_excluded,
         'peak_rss_kb': peak_rss_kb,
