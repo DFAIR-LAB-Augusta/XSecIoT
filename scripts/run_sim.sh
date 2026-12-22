@@ -129,7 +129,7 @@ if [[ -n "$WORKDIR" ]]; then
   mkdir -p "$RUN_DIR"
 fi
 
-firce_run() { ( cd "$RUN_DIR" && $UV run firce "$@" ); }
+firce_run() { ( cd "$RUN_DIR" && UV_PROJECT="$ROOT" $UV run firce "$@" ); }
 
 run_source() {
   local source="$1" model="$2" ce="$3" run="$4" seed="$5"

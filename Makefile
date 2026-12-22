@@ -12,7 +12,7 @@ TREE_IGNORE := .venv|binary_models|logging|*pyc|tests|datasets|.pytest_cache|.ru
 
 TARGET_IP ?= 192.168.1.0/24
 
-.PHONY: help sync sync-lean test clean \
+.PHONY: help sync sync-lean test clean lab-day \
         sim-bin sim-mc xseciot \
         bin-label mc-label capex-label merge \
         overall-perf overall-scrape study-a-rg3 study-b-rg3 study-c-rg3 study-c-llm-rg3
@@ -152,3 +152,7 @@ SEEDS ?= 17
 RUN_ID ?=
 study-c-llm-rg3: ## Study C with four US-origin LLMs x three prompt strategies on rg3; run on Slurm (SEEDS, RUN_ID overridable)
 	$(UV) run python -m firce.experiments --preset rg3 --seeds $(SEEDS) --modelVariant feedforward --useMLP --ceType ice --studyB --studyBExplainer both --studyC --noveltyLlmModels phi4-mini olmo2-7b granite33-8b llama31-8b --noveltyPromptStrategies zero_shot few_shot cot $(if $(RUN_ID),--runId $(RUN_ID)) --out datasets/RG3_derived/results
+
+ARGS ?=
+lab-day: ## Submit every deck simulation to Slurm (ARGS="--dry-run", "--only a,b", "--skip d2-sweep")
+	bash scripts/slurm/lab_day.sh $(ARGS)

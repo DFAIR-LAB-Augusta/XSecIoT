@@ -190,7 +190,35 @@ Scripts assume schemas produced by FIRCE pipelines.
 
 ## HPC Usage (SLURM)
 
-`scripts/slurm/submit.sh` is the one entry point for every simulation type; `scripts/slurm/job.sbatch` is the job body it submits. `scripts/slurm.sh` is the legacy binary-sweep wrapper with hardcoded paths.
+`scripts/slurm/lab_day.sh` submits every deck simulation in one command; `scripts/slurm/submit.sh` is the per-profile launcher it calls, and `scripts/slurm/job.sbatch` is the job body. `scripts/slurm.sh` is a legacy wrapper with hardcoded paths.
+
+### Lab day
+
+On the lab machine, preview first, then submit:
+
+```bash
+make lab-day ARGS=--dry-run        # or: bash scripts/slurm/lab_day.sh --dry-run
+make lab-day                       # or: bash scripts/slurm/lab_day.sh
+```
+
+`lab_day.sh` runs a preflight (no `sbatch`), prints one `WARNING:` line per profile whose inputs are missing (RG3 configs and data, LLM checkpoints under `models/` or `$FIRCE_LLM_MODEL_ROOT`, the CETrain, UNSW, CIC and CEFlows2 CSVs), then calls `submit.sh` once per profile with no job dependencies and prints a summary line. Warnings never abort. If an `sbatch` fails, it stops, exits non-zero and lists the profiles not submitted. Narrow the set with `--only a,b,c,c-llm,d2-sweep,tau-sweep` or `--skip ...`; `--seeds` and `--runPrefix` pass through to `submit.sh`.
+
+| Profile | Array tasks | What one task is |
+| --- | --- | --- |
+| `study-a` | 5 | one seed |
+| `study-b` | 5 | one seed |
+| `study-c` | 5 | one seed |
+| `study-c-llm` | 5 | one seed (4 models x 3 strategies, 1 GPU) |
+| `d2-sweep` | 15 | one (source, seed) |
+| `tau-sweep` | 25 | one (tau_d, seed) |
+
+Every job asks for `7-00:00:00`. Check the partition allows it before submitting:
+
+```bash
+sinfo -o '%P %l'
+```
+
+If the `batch` partition's MaxTime is shorter, or you need another partition, set `SLURM_TIME` and `SLURM_PARTITION` (for example `SLURM_PARTITION=long SLURM_TIME=3-00:00:00 make lab-day`).
 
 ### Setup (once per clone)
 
@@ -207,12 +235,13 @@ scripts/slurm/submit.sh [--seeds ...] [--gpu] custom -- <firce.experiments args>
 
 | Profile | Runs | GPU | Default time |
 | --- | --- | --- | --- |
-| `study-a` | `study-a-rg3` flags | no | 6h |
-| `study-b` | `study-b-rg3` flags | no | 6h |
-| `study-c` | `study-c-rg3` flags | no | 6h |
-| `study-c-llm` | `study-c-llm-rg3` flags (4 models x 3 strategies) | 1 | 24h |
-| `binary-sweep` | `bash scripts/run_sim.sh` (single job, no array) | 1 | 7 days |
-| `custom` | your `firce.experiments` args | with `--gpu` | 6h |
+| `study-a` | `study-a-rg3` flags | no | 7 days |
+| `study-b` | `study-b-rg3` flags | no | 7 days |
+| `study-c` | `study-c-rg3` flags | no | 7 days |
+| `study-c-llm` | `study-c-llm-rg3` flags (4 models x 3 strategies) | 1 | 7 days |
+| `d2-sweep` | `bash scripts/run_sim.sh` Direction 2, one task per (source, seed) | 1 | 7 days |
+| `tau-sweep` | `bash scripts/run_sim.sh` tau_d sweep, one task per (tau_d, seed) | 1 | 7 days |
+| `custom` | your `firce.experiments` args | with `--gpu` | 7 days |
 
 All use the primary model (`--modelVariant feedforward --useMLP --ceType ice`). Several profiles can go in one call. `--dry-run` prints each `sbatch` command and submits nothing.
 
