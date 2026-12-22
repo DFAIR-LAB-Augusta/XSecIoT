@@ -58,20 +58,45 @@ def test_seed_profiles_match_make_targets(profile, flags):
     assert flags in cmd
 
 
-def test_defaults_and_gpu_only_for_llm_and_sweep():
-    out = {p: lines(dry_run(p))[0] for p in ['study-a', 'study-c-llm', 'binary-sweep']}
+def test_defaults_and_gpu_only_for_llm_and_sweeps():
+    out = {p: lines(dry_run(p))[0] for p in ['study-a', 'study-c-llm', 'd2-sweep', 'tau-sweep']}
     for cmd in out.values():
         assert '--partition=batch' in cmd
         assert '--cpus-per-task=10' in cmd
         assert '--mem=64G' in cmd
         assert 'logs/slurm/%x_%A_%a.out' in cmd
     assert '--gres=gpu:1' not in out['study-a']
-    assert '--time=06:00:00' in out['study-a']
     assert '--gres=gpu:1' in out['study-c-llm']
-    assert '--time=24:00:00' in out['study-c-llm']
-    assert '--gres=gpu:1' in out['binary-sweep']
-    assert '--time=7-00:00:00' in out['binary-sweep']
-    assert '--array' not in out['binary-sweep']
+    assert '--gres=gpu:1' in out['d2-sweep']
+    assert '--gres=gpu:1' in out['tau-sweep']
+    for cmd in out.values():
+        assert '--time=7-00:00:00' in cmd
+
+
+@pytest.mark.parametrize(
+    ['profile', 'array'],
+    [['d2-sweep', '--array=0-14%3'], ['tau-sweep', '--array=0-24%3']],
+)
+def test_sweep_profiles_are_one_gpu_array(profile, array):
+    result = dry_run(profile)
+    assert result.returncode == 0
+    (cmd,) = lines(result)
+    assert array in cmd
+    assert '--gres=gpu:1' in cmd
+
+
+def test_every_profile_has_seven_day_limit():
+    for profile in ['study-a', 'study-b', 'study-c', 'study-c-llm', 'd2-sweep', 'tau-sweep']:
+        (cmd,) = lines(dry_run(profile))
+        assert '--time=7-00:00:00' in cmd
+    (cmd,) = lines(dry_run('custom', '--', '--preset', 'rg3'))
+    assert '--time=7-00:00:00' in cmd
+
+
+def test_binary_sweep_is_retired():
+    result = dry_run('binary-sweep')
+    assert result.returncode != 0
+    assert 'unknown profile' in result.stderr
 
 
 def test_env_overrides():
@@ -130,6 +155,7 @@ def test_job_script_is_portable():
     assert 'OMP_NUM_THREADS' in text
     assert 'uv run python -m firce.experiments' in text
     assert 'bash scripts/run_sim.sh' in text
+    assert 'binary-sweep' not in text
 
 
 def run_job(tmp_path, job, profile, run_prefix, seeds, task_id, *job_args):
@@ -137,7 +163,12 @@ def run_job(tmp_path, job, profile, run_prefix, seeds, task_id, *job_args):
     stubs.mkdir(exist_ok=True)
     argv_file = tmp_path / 'uv_argv.txt'
     uv = stubs / 'uv'
-    uv.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > {shlex.quote(str(argv_file))}\n')
+    calls_file = tmp_path / 'uv_calls.txt'
+    uv.write_text(
+        '#!/usr/bin/env bash\n'
+        f'printf "%s\\n" "$@" > {shlex.quote(str(argv_file))}\n'
+        f'echo "$PWD|$*" >> {shlex.quote(str(calls_file))}\n'
+    )
     nvidia = stubs / 'nvidia-smi'
     nvidia.write_text('#!/usr/bin/env bash\nexit 0\n')
     uv.chmod(0o755)
@@ -184,3 +215,161 @@ def test_job_study_a_passes_seed_without_run_id(tmp_path):
     assert result.returncode == 0, result.stderr
     assert argv == ['run', 'python', '-m', 'firce.experiments', '--seeds', '67', '--preset', 'rg3']
     assert '--runId' not in argv
+
+
+RUN_SIM = SUBMIT.parents[1] / 'run_sim.sh'
+SOURCES = ['dfair', 'unsw', 'cic']
+TAUS = ['0.0', '0.1', '0.25', '0.5', '0.75']
+SEEDS = ['17', '42', '67', '92', '117']
+
+
+def firce_stub(tmp_path):
+    """A uv stub that appends 'cwd|argv' for each call to a log file."""
+    stubs = tmp_path / 'stubs'
+    stubs.mkdir(exist_ok=True)
+    calls = tmp_path / 'uv_calls.txt'
+    uv = stubs / 'uv'
+    uv.write_text(f'#!/usr/bin/env bash\necho "$PWD|$*" >> {shlex.quote(str(calls))}\n')
+    nvidia = stubs / 'nvidia-smi'
+    nvidia.write_text('#!/usr/bin/env bash\nexit 0\n')
+    uv.chmod(0o755)
+    nvidia.chmod(0o755)
+    return stubs, calls
+
+
+def firce_calls(calls):
+    if not calls.exists():
+        return []
+    parsed = [line.split('|', 1) for line in calls.read_text().splitlines()]
+    return [(cwd, shlex.split(argv)) for cwd, argv in parsed if argv.startswith('run firce ')]
+
+
+def run_sim(tmp_path, *args):
+    stubs, calls = firce_stub(tmp_path)
+    env = {'PATH': f'{stubs}:{os.environ["PATH"]}', 'UV': str(stubs / 'uv')}
+    result = subprocess.run(
+        ['bash', str(RUN_SIM), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+        cwd=tmp_path,
+    )
+    return result, firce_calls(calls)
+
+
+def test_run_sim_without_args_keeps_375_run_protocol(tmp_path):
+    result, calls = run_sim(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 375
+    datasets = {argv[2] for _, argv in calls}
+    assert datasets == {
+        'datasets/CETrain/combined_data.csv',
+        'datasets/UNSW_NB15/NF-UNSW-NB15-v3.csv',
+        'datasets/CIC_UNSW/NF-CICIDS2018-v3.csv',
+    }
+    assert {argv[argv.index('--seed') + 1] for _, argv in calls} == set(SEEDS)
+    assert {argv[argv.index('--ceType') + 1] for _, argv in calls} == {
+        'ice',
+        'approx_cce',
+        'cce',
+        'approx_tce',
+        'none',
+    }
+    assert all('--driftThreshold' not in argv for _, argv in calls)
+    assert {cwd for cwd, _ in calls} == {str(tmp_path)}
+
+
+def test_run_sim_source_and_seed_runs_one_slice(tmp_path):
+    result, calls = run_sim(tmp_path, '--source', 'unsw', '--seed', '42')
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 25
+    for _, argv in calls:
+        assert argv[2] == 'datasets/UNSW_NB15/NF-UNSW-NB15-v3.csv'
+        assert argv[argv.index('--seed') + 1] == '42'
+        assert '--unsw' in argv
+
+
+def test_run_sim_tau_slice_passes_drift_threshold(tmp_path):
+    result, calls = run_sim(tmp_path, '--source', 'dfair', '--seed', '17', '--tau', '0.25')
+    assert result.returncode == 0, result.stderr
+    ((_, argv),) = calls
+    assert argv[argv.index('--driftThreshold') + 1] == '0.25'
+    assert argv[argv.index('--ceType') + 1] == 'ice'
+    assert argv[argv.index('--modelVariant') + 1] == 'feedforward'
+    assert '--useMLP' in argv
+    assert '--unsw' not in argv
+
+
+def test_run_sim_rejects_unknown_source(tmp_path):
+    result, calls = run_sim(tmp_path, '--source', 'nope')
+    assert result.returncode != 0
+    assert calls == []
+
+
+def sweep_tasks(tmp_path, profile, prefix, count):
+    """Drive job.sbatch over every array task id; return (task id, firce calls) for each."""
+    scripts = tmp_path / 'scripts'
+    if not scripts.exists():
+        scripts.symlink_to(SUBMIT.parents[1])
+    seeds = ','.join(SEEDS)
+    tasks = []
+    for task_id in range(count):
+        (tmp_path / 'uv_calls.txt').unlink(missing_ok=True)
+        result, _ = run_job(tmp_path, JOB, profile, prefix, seeds, task_id)
+        assert result.returncode == 0, result.stderr
+        tasks.append((task_id, firce_calls(tmp_path / 'uv_calls.txt')))
+    return tasks
+
+
+def test_d2_sweep_tasks_cover_each_source_seed_once(tmp_path):
+    tasks = sweep_tasks(tmp_path, 'd2-sweep', '20261221', 15)
+    covered = []
+    for _, calls in tasks:
+        assert len(calls) == 25
+        pairs = {(argv[2].split('/')[-2], argv[argv.index('--seed') + 1]) for _, argv in calls}
+        assert len(pairs) == 1
+        covered.extend(pairs)
+    expected = {(dataset, seed) for dataset in ['CETrain', 'UNSW_NB15', 'CIC_UNSW'] for seed in SEEDS}
+    assert len(covered) == 15
+    assert set(covered) == expected
+
+
+def test_tau_sweep_tasks_cover_each_tau_seed_once(tmp_path):
+    tasks = sweep_tasks(tmp_path, 'tau-sweep', '20261221', 25)
+    covered = []
+    for _, calls in tasks:
+        ((_, argv),) = calls
+        assert argv[argv.index('--modelVariant') + 1] == 'feedforward'
+        assert '--useMLP' in argv
+        assert argv[argv.index('--ceType') + 1] == 'ice'
+        assert argv[2] == f'{tmp_path}/datasets/CETrain/combined_data.csv'
+        covered.append((argv[argv.index('--driftThreshold') + 1], argv[argv.index('--seed') + 1]))
+    assert len(covered) == 25
+    assert set(covered) == {(tau, seed) for tau in TAUS for seed in SEEDS}
+
+
+@pytest.mark.parametrize(['profile', 'count'], [['d2-sweep', 15], ['tau-sweep', 25]])
+def test_sweep_tasks_run_firce_in_distinct_workdirs(tmp_path, profile, count):
+    tasks = sweep_tasks(tmp_path, profile, '20261221', count)
+    base = tmp_path / 'datasets' / 'RG3_derived' / 'sim_runs'
+    workdirs = []
+    for _, calls in tasks:
+        cwds = {cwd for cwd, _ in calls}
+        assert len(cwds) == 1
+        (cwd,) = cwds
+        assert Path(cwd).is_relative_to(base)
+        assert profile in cwd
+        assert '20261221' in cwd
+        workdirs.append(cwd)
+    assert len(set(workdirs)) == count
+    for cwd in workdirs:
+        assert Path(cwd).is_dir()
+
+
+def test_sweep_workdir_names_source_seed_and_tau(tmp_path):
+    d2 = sweep_tasks(tmp_path, 'd2-sweep', 'p', 15)
+    assert d2[0][1][0][0].endswith('/d2-sweep-p/dfair_seed17')
+    assert d2[14][1][0][0].endswith('/d2-sweep-p/cic_seed117')
+    tau = sweep_tasks(tmp_path, 'tau-sweep', 'p', 25)
+    assert tau[7][1][0][0].endswith('/tau-sweep-p/dfair_seed67_tau0.1')

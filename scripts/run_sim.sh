@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Also launched on Slurm via scripts/slurm/submit.sh binary-sweep (legacy entry point: scripts/slurm.sh).
+# Direction 2 protocol: 3 sources x 5 seeds x 5 CE types x 5 runs = 375 firce runs.
+# With no arguments it runs all of them serially. On Slurm, scripts/slurm/submit.sh d2-sweep and
+# tau-sweep run one slice per array task:
+#   run_sim.sh [--source dfair|unsw|cic] [--seed N] [--tau TAU_D] [--workdir DIR]
+# --tau runs the primary ICE config once (run 0) with --driftThreshold TAU_D.
+# --workdir is the directory firce runs from (relative to the repo root), so concurrent tasks do
+# not share its cwd-relative state (ce_log.csv.gz, binary_models/, logging/).
 
 set -euo pipefail
 
@@ -40,6 +46,26 @@ CADE_LAMBDA_1=0.1
 CADE_SIMILAR_RATIO=0.25
 CADE_DISPLAY_INTERVAL=10
 CADE_DEVICE="/GPU:0"
+
+SOURCES=(dfair unsw cic)
+TAU=""
+WORKDIR=""
+
+while (($#)); do
+  case "$1" in
+    --source)
+      case "${2:-}" in
+        dfair|unsw|cic) SOURCES=("$2") ;;
+        *) err "--source must be dfair, unsw or cic"; exit 2 ;;
+      esac
+      shift 2
+      ;;
+    --seed) [[ "${2:-}" =~ ^[0-9]+$ ]] || { err "--seed needs an integer"; exit 2; }; SEEDS=("$2"); shift 2 ;;
+    --tau) TAU="${2:?--tau needs a value}"; CE_TYPES=("ice"); RUNS=(0); shift 2 ;;
+    --workdir) WORKDIR="${2:?--workdir needs a value}"; shift 2 ;;
+    *) err "unknown argument: $1"; exit 2 ;;
+  esac
+done
 
 SUCCEEDED=()
 
@@ -92,6 +118,46 @@ if command -v git >/dev/null 2>&1; then
     cd "$GIT_ROOT"
   fi
 fi
+
+ROOT="$(pwd)"
+DATA="datasets"
+RUN_DIR="$ROOT"
+if [[ -n "$WORKDIR" ]]; then
+  # Absolute dataset paths: firce runs from the per-task directory.
+  DATA="$ROOT/datasets"
+  RUN_DIR="$ROOT/$WORKDIR"
+  mkdir -p "$RUN_DIR"
+fi
+
+firce_run() { ( cd "$RUN_DIR" && $UV run firce "$@" ); }
+
+run_source() {
+  local source="$1" model="$2" ce="$3" run="$4" seed="$5"
+  local label data extra=()
+  case "$source" in
+    dfair) label="DFAIR"; data="$DATA/CETrain/combined_data.csv" ;;
+    unsw) label="UNSW"; data="$DATA/UNSW_NB15/NF-UNSW-NB15-v3.csv"; extra=(--unsw) ;;
+    cic) label="CIC"; data="$DATA/CIC_UNSW/NF-CICIDS2018-v3.csv"; extra=(--unsw) ;;
+  esac
+  [[ -n "$TAU" ]] && extra+=(--driftThreshold "$TAU")
+  run_one "$label AC model=$model ce=$ce" \
+      firce_run \
+      "$data" \
+      "$DATA/CEFlows2/CEFlows2_merged.csv" \
+      --log2File \
+      --modelVariant "$model" \
+      --monitorType ce \
+      --ceType "$ce" \
+      --max_rows 100000 \
+      --useCircularLogger \
+      --debug \
+      --useMLP \
+      --useAC \
+      ${extra[@]+"${extra[@]}"} \
+      --seed "$seed" \
+      --runNum "$run" \
+      || exit 1
+}
 
 log "PWD: $(pwd)"
 log "Using uv: $UV"
@@ -149,59 +215,9 @@ for run in "${RUNS[@]}"; do
             #     || exit 1
 
               # --- Adaptive chunking runs ---
-            run_one "DFAIR AC model=$model ce=$ce" \
-                $UV run firce \
-                datasets/CETrain/combined_data.csv \
-                datasets/CEFlows2/CEFlows2_merged.csv \
-                --log2File \
-                --modelVariant "$model" \
-                --monitorType ce \
-                --ceType "$ce" \
-                --max_rows 100000 \
-                --useCircularLogger \
-                --debug \
-                --useMLP \
-                --useAC \
-                --seed "$seed" \
-                --runNum "$run" \
-                || exit 1
-
-            run_one "UNSW AC model=$model ce=$ce" \
-                $UV run firce \
-                datasets/UNSW_NB15/NF-UNSW-NB15-v3.csv \
-                datasets/CEFlows2/CEFlows2_merged.csv \
-                --log2File \
-                --modelVariant "$model" \
-                --monitorType ce \
-                --ceType "$ce" \
-                --max_rows 100000 \
-                --useCircularLogger \
-                --debug \
-                --useMLP \
-                --useAC \
-                --unsw \
-                --seed "$seed" \
-                --runNum "$run" \
-                || exit 1
-
-            run_one "CIC AC model=$model ce=$ce" \
-                $UV run firce \
-                datasets/CIC_UNSW/NF-CICIDS2018-v3.csv \
-                datasets/CEFlows2/CEFlows2_merged.csv \
-                --log2File \
-                --modelVariant "$model" \
-                --monitorType ce \
-                --ceType "$ce" \
-                --max_rows 100000 \
-                --useCircularLogger \
-                --debug \
-                --useMLP \
-                --useAC \
-                --unsw \
-                --seed "$seed" \
-                --runNum "$run" \
-                || exit 1
-
+            for source in "${SOURCES[@]}"; do
+                run_source "$source" "$model" "$ce" "$run" "$seed"
+            done
 
             done
             #   # --- CADE Adaptive chunking runs ---

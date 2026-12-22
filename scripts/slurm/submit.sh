@@ -4,14 +4,19 @@
 #   scripts/slurm/submit.sh [--seeds S...] [--runPrefix P] [--dry-run] PROFILE [PROFILE...]
 #   scripts/slurm/submit.sh [--seeds S...] [--gpu] [--dry-run] custom -- <firce.experiments args>
 #
-# Profiles: study-a, study-b, study-c, study-c-llm, binary-sweep.
+# Profiles: study-a, study-b, study-c, study-c-llm, d2-sweep, tau-sweep.
 # Seed profiles become one job array (one task per seed) throttled to 3 concurrent tasks.
+# d2-sweep is one task per (source, seed); tau-sweep one per (tau_d, seed); see scripts/run_sim.sh.
+# Every job asks for the 7-day limit so nothing is cut off early.
 # Overrides: SLURM_PARTITION, SLURM_CPUS, SLURM_MEM, SLURM_TIME.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 JOB="scripts/slurm/job.sbatch"
 THROTTLE=3
+LIMIT=7-00:00:00
+D2_SOURCES=3
+TAU_VALUES=5
 PRIMARY=(--preset rg3 --modelVariant feedforward --useMLP --ceType ice)
 OUT=(--out datasets/RG3_derived/results)
 LLM_MODELS=(phi4-mini olmo2-7b granite33-8b llama31-8b)
@@ -21,7 +26,7 @@ usage() {
   cat >&2 <<USAGE
 usage: submit.sh [--seeds S...] [--runPrefix P] [--dry-run] PROFILE [PROFILE...]
        submit.sh [--seeds S...] [--gpu] [--dry-run] custom -- <firce.experiments args>
-profiles: study-a study-b study-c study-c-llm binary-sweep custom
+profiles: study-a study-b study-c study-c-llm d2-sweep tau-sweep custom
 USAGE
 }
 
@@ -53,7 +58,7 @@ done
 ((${#PROFILES[@]})) || { usage; exit 2; }
 for p in "${PROFILES[@]}"; do
   case "$p" in
-    study-a|study-b|study-c|study-c-llm|binary-sweep|custom) ;;
+    study-a|study-b|study-c|study-c-llm|d2-sweep|tau-sweep|custom) ;;
     *) echo "unknown profile: $p" >&2; usage; exit 2 ;;
   esac
 done
@@ -82,21 +87,23 @@ submit() {
 
 cd "$ROOT"
 ((DRY)) || mkdir -p logs/slurm
-ARRAY="0-$((${#SEEDS[@]} - 1))%$THROTTLE"
+array_for() { echo "0-$(($1 * ${#SEEDS[@]} - 1))%$THROTTLE"; }
+ARRAY="$(array_for 1)"
 
 for profile in "${PROFILES[@]}"; do
   case "$profile" in
-    study-a) submit "$profile" 06:00:00 0 "$ARRAY" "${PRIMARY[@]}" "${OUT[@]}" ;;
-    study-b) submit "$profile" 06:00:00 0 "$ARRAY" "${PRIMARY[@]}" --studyB --studyBExplainer both "${OUT[@]}" ;;
-    study-c) submit "$profile" 06:00:00 0 "$ARRAY" "${PRIMARY[@]}" --studyB --studyBExplainer both --studyC "${OUT[@]}" ;;
+    study-a) submit "$profile" "$LIMIT" 0 "$ARRAY" "${PRIMARY[@]}" "${OUT[@]}" ;;
+    study-b) submit "$profile" "$LIMIT" 0 "$ARRAY" "${PRIMARY[@]}" --studyB --studyBExplainer both "${OUT[@]}" ;;
+    study-c) submit "$profile" "$LIMIT" 0 "$ARRAY" "${PRIMARY[@]}" --studyB --studyBExplainer both --studyC "${OUT[@]}" ;;
     study-c-llm)
-      submit "$profile" 24:00:00 1 "$ARRAY" "${PRIMARY[@]}" --studyB --studyBExplainer both --studyC \
+      submit "$profile" "$LIMIT" 1 "$ARRAY" "${PRIMARY[@]}" --studyB --studyBExplainer both --studyC \
         --noveltyLlmModels "${LLM_MODELS[@]}" --noveltyPromptStrategies "${LLM_STRATEGIES[@]}" "${OUT[@]}"
       ;;
-    binary-sweep) submit "$profile" 7-00:00:00 1 "" ;;
+    d2-sweep) submit "$profile" "$LIMIT" 1 "$(array_for "$D2_SOURCES")" ;;
+    tau-sweep) submit "$profile" "$LIMIT" 1 "$(array_for "$TAU_VALUES")" ;;
     custom)
       ((${#CUSTOM_ARGS[@]})) || { echo "custom needs '-- <firce.experiments args>'" >&2; usage; exit 2; }
-      submit "$profile" 06:00:00 "$GPU" "$ARRAY" "${CUSTOM_ARGS[@]}"
+      submit "$profile" "$LIMIT" "$GPU" "$ARRAY" "${CUSTOM_ARGS[@]}"
       ;;
   esac
 done
