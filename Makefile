@@ -12,10 +12,9 @@ TREE_IGNORE := .venv|binary_models|logging|*pyc|tests|datasets|.pytest_cache|.ru
 
 TARGET_IP ?= 192.168.1.0/24
 
-.PHONY: help sync sync-lean test clean lab-day \
-        sim-bin sim-mc xseciot \
-        bin-label mc-label capex-label merge \
-        overall-perf overall-scrape study-a-rg3 study-b-rg3 study-c-rg3 study-c-llm-rg3
+.PHONY: help sync sync-lean test test.cov clean lab-day lint style tree update-cade build preflight deps.check scan \
+        bin.test bin.unsw label mc-label capex-label merge overall.perf overall.scrape \
+        study-a-rg3 study-b-rg3 study-c-rg3 study-c-llm-rg3
 
 help: 
 	@echo "Targets:"
@@ -106,7 +105,7 @@ lint:
 	uv run $(RUFF) format .
 	uv run $(RUFF) check . --fix
 
-style: fmt lint
+style: lint
 
 tree: ## Print repo tree (ignoring common dirs)
 	tree -a --dirsfirst -I "$(TREE_IGNORE)" .
@@ -142,11 +141,11 @@ scan: ## Basic Nmap scans of devices
 study-a-rg3: ## Study A on the rg3 preset, five deck seeds, primary model (about 35 min)
 	$(UV) run python -m firce.experiments --preset rg3 --seeds 17 42 67 92 117 --modelVariant feedforward --useMLP --ceType ice --out datasets/RG3_derived/results
 
-study-b-rg3: ## Study B (SHAP and LIME) on the rg3 preset, seed 17, primary model (runtime not yet measured)
-	$(UV) run python -m firce.experiments --preset rg3 --seeds 17 --modelVariant feedforward --useMLP --ceType ice --studyB --studyBExplainer both --out datasets/RG3_derived/results
+study-b-rg3: ## Study B (SHAP and LIME) on the rg3 preset, five deck seeds, primary model (runtime not yet measured)
+	$(UV) run python -m firce.experiments --preset rg3 --seeds 17 42 67 92 117 --modelVariant feedforward --useMLP --ceType ice --studyB --studyBExplainer both --out datasets/RG3_derived/results
 
-study-c-rg3: ## Study C (report scoring) on the rg3 preset, seed 17, primary model; Study B run included (about 13 min)
-	$(UV) run python -m firce.experiments --preset rg3 --seeds 17 --modelVariant feedforward --useMLP --ceType ice --studyB --studyBExplainer both --studyC --out datasets/RG3_derived/results
+study-c-rg3: ## Study C (report scoring) on the rg3 preset, five deck seeds, primary model; Study B run included (about 13 min)
+	$(UV) run python -m firce.experiments --preset rg3 --seeds 17 42 67 92 117 --modelVariant feedforward --useMLP --ceType ice --studyB --studyBExplainer both --studyC --out datasets/RG3_derived/results
 
 SEEDS ?= 17
 RUN_ID ?=
