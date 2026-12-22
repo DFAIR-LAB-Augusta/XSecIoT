@@ -25,15 +25,13 @@ help:
 	@echo "  make sync-lean    # torch + dev only, no xgboost (matches CI; avoids the"
 	@echo "                    # nvidia-nccl-cu12/cu13 file collision between torch and xgboost's GPU wheel)"
 	@echo "  make test"
-	@echo "  make sim-bin"
-	@echo "  make sim-mc"
-	@echo "  make xseciot"
-	@echo "  make bin-label UNLABELED_DATASET_PATH=datasets/CEFlows2/CEFlows2_merged.csv"
+	@echo "  make lab-day ARGS=\"--dry-run\"   # submit every deck simulation to Slurm"
+	@echo "  make label UNLABELED_DATASET_PATH=datasets/CEFlows2/CEFlows2_merged.csv"
 	@echo "  make mc-label  UNLABELED_DATASET_PATH=datasets/CEFlows2/CEFlows2_merged.csv MC_MAPPING_ARGS='--mapping 192.168.1.192,192.168.1.103,XMasAttack'"
 	@echo "  make capex-label FLOWS_CSV=flows.csv GT_CSV='capex_gt_a.csv capex_gt_b.csv' [FLOW_TZ=America/New_York]"
 	@echo "  make merge     LABELED_DATASET_PATH=datasets/CEFlows2/indiv"
-	@echo "  make overall-perf   LOG_DIR=logs"
-	@echo "  make overall-scrape LOG_DIR=logs"
+	@echo "  make overall.perf   LOG_DIR=logs"
+	@echo "  make overall.scrape LOG_DIR=logs"
 
 sync: ## Full deployment env: torch + xgboost + cade + dev
 	$(UV) sync --group lambda-torch
