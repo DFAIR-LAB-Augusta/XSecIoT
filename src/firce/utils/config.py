@@ -160,6 +160,8 @@ class SimulationConfig(BaseModel):
     monitor_type: MonitorType = MonitorType.CE
     monitor_kwargs: Dict[str, Any] = Field(default_factory=dict)
 
+    drift_threshold: float = 0.0
+
     novelty_enabled: bool = False
     novelty_tau: float = 0.6
     novelty_alpha: float = 0.3
@@ -179,6 +181,14 @@ class SimulationConfig(BaseModel):
         """Validate that `threshold` lies within the unit interval."""
         if not (0.0 <= value <= 1.0):
             raise ValueError('threshold must be in [0, 1]')
+        return value
+
+    @field_validator('drift_threshold')
+    @classmethod
+    def _drift_threshold_in_half_open_unit_interval(cls, value: float) -> float:
+        """Validate that `drift_threshold` (tau_d) lies in [0, 1)."""
+        if not (0.0 <= value < 1.0):
+            raise ValueError('drift_threshold must be in [0, 1)')
         return value
 
     @field_validator('novelty_tau', 'novelty_alpha', 'novelty_sample_rate')

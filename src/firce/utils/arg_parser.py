@@ -6,6 +6,14 @@ from firce.novelty.decision_rules import NOVELTY_RULES
 from firce.utils.config import CEType, ModelType, ModelVariant, MonitorType
 
 
+def _drift_threshold(value: str) -> float:
+    """Parse --driftThreshold and require it to lie in [0, 1)."""
+    parsed = float(value)
+    if not (0.0 <= parsed < 1.0):
+        raise argparse.ArgumentTypeError(f'must be in [0, 1), got {value}')
+    return parsed
+
+
 def parse_sim_args() -> argparse.Namespace:
     """
     Parse command-line arguments for CE simulation. Includes flags to enable PCA, file logging, and debug mode.
@@ -150,6 +158,13 @@ def parse_sim_args() -> argparse.Namespace:
         nargs='+',
         default=[],
         help='Canonical class names excluded from training and calibration but kept in the evaluation stream',
+    )
+    p.add_argument(
+        '--driftThreshold',
+        type=_drift_threshold,
+        default=0.0,
+        help='CE chunk drift threshold tau_d in [0, 1): a chunk drifts when its flagged-row fraction exceeds it '
+        '(default 0.0 = any flagged row)',
     )
     p.add_argument('--novelty', action='store_true', help='Enable novelty detection')
     p.add_argument('--noveltyTau', type=float, default=0.6, help='Novelty tau threshold in [0, 1]')
