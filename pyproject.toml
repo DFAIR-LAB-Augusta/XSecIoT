@@ -134,11 +134,6 @@ conflicts = [
 [project.scripts]
 firce = "firce.cli:main"
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["src"]
-addopts = "--cov=src --cov-report=term-missing --cov-report=html"
-
 [tool.deptry]
 root = ["src"]
 

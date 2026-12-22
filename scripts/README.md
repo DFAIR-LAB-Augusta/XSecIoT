@@ -261,6 +261,8 @@ Defaults are partition `batch`, 10 CPUs, 64G. Override with `SLURM_PARTITION`, `
 * These scripts are intentionally lightweight and loosely coupled
 * They may assume specific dataset formats used in FIRCE experiments
 * Errors are often due to schema mismatches — verify upstream pipeline outputs
+* Deck vs code: the deck's τ_d is `--driftThreshold` in code, default 0.0 (any flagged row retrains); 0.5 is one point of the tau-sweep grid
+* Deck vs code: Study B faithfulness is a deletion-to-baseline test, not a noise perturbation
 
 ---
 
