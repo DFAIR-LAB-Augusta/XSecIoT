@@ -64,7 +64,7 @@ for p in "${PROFILES[@]}"; do
 done
 
 CSV="$(IFS=,; echo "${SEEDS[*]}")"
-STAMP="$(date +%Y%m%d)"
+STAMP="$(date +%Y%m%d-%H%M%S)"
 PARTITION="${SLURM_PARTITION:-batch}"
 CPUS="${SLURM_CPUS:-10}"
 MEM="${SLURM_MEM:-64G}"
@@ -77,7 +77,10 @@ submit() {
     "--output=logs/slurm/%x_%A_%a.out")
   ((gpu)) && cmd+=(--gres=gpu:1)
   [[ -n "$array" ]] && cmd+=("--array=$array")
-  cmd+=("$JOB" "$profile" "${RUN_PREFIX:-$profile-$STAMP}" "$CSV" -- "$@")
+  local prefix="${RUN_PREFIX:-$profile-$STAMP}"
+  # job.sbatch prepends the profile to sweep workdirs, so their default prefix is the bare stamp.
+  case "$profile" in d2-sweep|tau-sweep) prefix="${RUN_PREFIX:-$STAMP}" ;; esac
+  cmd+=("$JOB" "$profile" "$prefix" "$CSV" -- "$@")
   if ((DRY)); then
     printf '%q ' "${cmd[@]}"; printf '\n'
   else

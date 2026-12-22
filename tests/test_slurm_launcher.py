@@ -342,7 +342,7 @@ def sweep_tasks(tmp_path, profile, prefix, count):
 
 
 def test_d2_sweep_tasks_cover_each_source_seed_once(tmp_path):
-    tasks = sweep_tasks(tmp_path, 'd2-sweep', '20261221', 15)
+    tasks = sweep_tasks(tmp_path, 'd2-sweep', '20261221-093000', 15)
     covered = []
     for _, calls in tasks:
         assert len(calls) == 25
@@ -355,7 +355,7 @@ def test_d2_sweep_tasks_cover_each_source_seed_once(tmp_path):
 
 
 def test_tau_sweep_tasks_cover_each_tau_seed_once(tmp_path):
-    tasks = sweep_tasks(tmp_path, 'tau-sweep', '20261221', 25)
+    tasks = sweep_tasks(tmp_path, 'tau-sweep', '20261221-093000', 25)
     covered = []
     for _, calls in tasks:
         ((_, argv),) = calls
@@ -370,7 +370,7 @@ def test_tau_sweep_tasks_cover_each_tau_seed_once(tmp_path):
 
 @pytest.mark.parametrize(['profile', 'count'], [['d2-sweep', 15], ['tau-sweep', 25]])
 def test_sweep_tasks_run_firce_in_distinct_workdirs(tmp_path, profile, count):
-    tasks = sweep_tasks(tmp_path, profile, '20261221', count)
+    tasks = sweep_tasks(tmp_path, profile, '20261221-093000', count)
     base = tmp_path / 'datasets' / 'RG3_derived' / 'sim_runs'
     workdirs = []
     for _, calls in tasks:
@@ -379,7 +379,7 @@ def test_sweep_tasks_run_firce_in_distinct_workdirs(tmp_path, profile, count):
         (cwd,) = cwds
         assert Path(cwd).is_relative_to(base)
         assert profile in cwd
-        assert '20261221' in cwd
+        assert '20261221-093000' in cwd
         workdirs.append(cwd)
     assert len(set(workdirs)) == count
     for cwd in workdirs:
@@ -392,3 +392,34 @@ def test_sweep_workdir_names_source_seed_and_tau(tmp_path):
     assert d2[14][1][0][0].endswith('/d2-sweep-p/cic_seed117')
     tau = sweep_tasks(tmp_path, 'tau-sweep', 'p', 25)
     assert tau[7][1][0][0].endswith('/tau-sweep-p/dfair_seed67_tau0.1')
+
+
+def date_stub(tmp_path, stamp):
+    stubs = tmp_path / f'date-{stamp}'
+    stubs.mkdir()
+    date = stubs / 'date'
+    date.write_text(f'#!/usr/bin/env bash\necho {stamp}\n')
+    date.chmod(0o755)
+    return {'PATH': f'{stubs}:{os.environ["PATH"]}'}
+
+
+@pytest.mark.parametrize('profile', ['d2-sweep', 'tau-sweep'])
+def test_same_day_sweep_submits_get_distinct_workdirs(tmp_path, profile):
+    prefixes = []
+    for clock in ['20261222-090000', '20261222-090501']:
+        (cmd,) = lines(dry_run(profile, env=date_stub(tmp_path, clock)))
+        args = shlex.split(cmd)
+        prefixes.append(args[args.index('scripts/slurm/job.sbatch') + 2])
+    assert prefixes == ['20261222-090000', '20261222-090501']
+    workdirs = []
+    for index, prefix in enumerate(prefixes):
+        root = tmp_path / f'root{index}'
+        root.mkdir()
+        ((_, calls),) = sweep_tasks(root, profile, prefix, 1)
+        workdirs.append(Path(calls[0][0]).parent.name)
+    assert workdirs == [f'{profile}-{prefix}' for prefix in prefixes]
+
+
+def test_default_prefix_keeps_profile_for_non_sweeps(tmp_path):
+    (cmd,) = lines(dry_run('study-c-llm', env=date_stub(tmp_path, '20261222-090000')))
+    assert ' study-c-llm-20261222-090000 ' in cmd
