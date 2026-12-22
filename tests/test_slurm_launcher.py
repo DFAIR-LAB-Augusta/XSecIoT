@@ -1,3 +1,4 @@
+import os
 import shlex
 import subprocess
 
@@ -129,3 +130,57 @@ def test_job_script_is_portable():
     assert 'OMP_NUM_THREADS' in text
     assert 'uv run python -m firce.experiments' in text
     assert 'bash scripts/run_sim.sh' in text
+
+
+def run_job(tmp_path, job, profile, run_prefix, seeds, task_id, *job_args):
+    stubs = tmp_path / 'stubs'
+    stubs.mkdir(exist_ok=True)
+    argv_file = tmp_path / 'uv_argv.txt'
+    uv = stubs / 'uv'
+    uv.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > {shlex.quote(str(argv_file))}\n')
+    nvidia = stubs / 'nvidia-smi'
+    nvidia.write_text('#!/usr/bin/env bash\nexit 0\n')
+    uv.chmod(0o755)
+    nvidia.chmod(0o755)
+    env = {
+        'PATH': f'{stubs}:{os.environ["PATH"]}',
+        'XSECIOT_ROOT': str(tmp_path),
+        'SLURM_SUBMIT_DIR': str(tmp_path),
+        'SLURM_ARRAY_TASK_ID': str(task_id),
+    }
+    result = subprocess.run(
+        ['bash', str(job), profile, run_prefix, seeds, '--', *job_args],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    argv = argv_file.read_text().splitlines() if argv_file.exists() else None
+    return result, argv
+
+
+def test_job_study_c_llm_passes_seed_and_run_id(tmp_path):
+    result, argv = run_job(
+        tmp_path, JOB, 'study-c-llm', 'study-c-llm-20261221', '17,42,67', 1, '--preset', 'rg3', '--studyC'
+    )
+    assert result.returncode == 0, result.stderr
+    assert argv == [
+        'run',
+        'python',
+        '-m',
+        'firce.experiments',
+        '--seeds',
+        '42',
+        '--runId',
+        'study-c-llm-20261221-seed42',
+        '--preset',
+        'rg3',
+        '--studyC',
+    ]
+
+
+def test_job_study_a_passes_seed_without_run_id(tmp_path):
+    result, argv = run_job(tmp_path, JOB, 'study-a', 'study-a-20261221', '17,42,67', 2, '--preset', 'rg3')
+    assert result.returncode == 0, result.stderr
+    assert argv == ['run', 'python', '-m', 'firce.experiments', '--seeds', '67', '--preset', 'rg3']
+    assert '--runId' not in argv

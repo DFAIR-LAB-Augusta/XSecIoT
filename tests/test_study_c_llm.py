@@ -210,7 +210,9 @@ def test_cli_runs_llm_arms_and_resumes(tmp_path):
     root = tmp_path / 'models'
     _save_tiny_checkpoint(root / 'tiny')
     manifest = tmp_path / 'models.toml'
-    manifest.write_text('[models.tiny]\nhub_id = "local/tiny"\nrevision = ""\nlicence = "mit"\ndtype = "float32"\n')
+    manifest.write_text(
+        '[models.tiny]\nhub_id = "local/tiny"\nrevision = "0123456789abcdef0123456789abcdef01234567"\nlicence = "mit"\ndtype = "float32"\n'
+    )
     env = {
         **os.environ,
         'FIRCE_LLM_MODEL_ROOT': str(root),
@@ -246,3 +248,58 @@ def test_cli_runs_llm_arms_and_resumes(tmp_path):
 
     run()
     assert {p.name: p.stat().st_mtime_ns for p in (seed_dir / 'study_c_llm').iterdir()} == stamps
+
+
+@pytest.mark.parametrize(
+    ['flag', 'value'],
+    [
+        ('--noveltyLlmModels', ['tiny']),
+        ('--noveltyPromptStrategies', ['cot']),
+        ('--noveltyLlmBackendType', ['hf']),
+        ('--noveltyLlmModelPath', ['/models/tiny']),
+        ('--noveltyLlmBackendType', ['']),
+        ('--noveltyLlmModelPath', ['']),
+    ],
+)
+def test_llm_flag_without_study_c_exits_with_error(flag, value, monkeypatch, capsys):
+    from firce.experiments import __main__ as cli
+
+    def fail(*args, **kwargs):
+        pytest.fail('run_experiment must not be reached')
+
+    monkeypatch.setattr(cli, 'run_experiment', fail)
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(['--preset', 'dfair', flag, *value])
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert '--studyC' in err
+    assert flag in err
+
+
+def test_run_experiment_refuses_legacy_backend_with_manifest_models(tmp_path, monkeypatch):
+    from firce.experiments.driver import run_experiment
+    from firce.experiments.presets import PRESETS
+
+    def fail(*args, **kwargs):
+        pytest.fail('create_local_llm_backend must not be reached')
+
+    monkeypatch.setattr('firce.novelty.llm_reporting.create_local_llm_backend', fail)
+    out = tmp_path / 'out'
+    with pytest.raises(ValueError, match=r'llm_backend_type.*llm_models|llm_models.*llm_backend_type'):
+        run_experiment(PRESETS['dfair'], [0], out, study_c=True, llm_backend_type='transformers', llm_models=['tiny'])
+    assert not out.exists()
+
+
+def test_cli_refuses_legacy_backend_with_manifest_models(monkeypatch, capsys):
+    from firce.experiments import __main__ as cli
+
+    def fail(*args, **kwargs):
+        pytest.fail('run_experiment must not be reached')
+
+    monkeypatch.setattr(cli, 'run_experiment', fail)
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(['--preset', 'dfair', '--studyC', '--noveltyLlmBackendType', 'hf', '--noveltyLlmModels', 'tiny'])
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert '--noveltyLlmBackendType' in err
+    assert '--noveltyLlmModels' in err
