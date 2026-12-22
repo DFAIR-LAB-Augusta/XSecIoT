@@ -35,8 +35,7 @@ scripts/
 ├── overall_stats_scraper.py  # Extract structured stats from logs
 ├── scanner.py                # Network/device scanning utility
 ├── run_sim.sh                # FIRCE simulation wrapper
-├── run_xseciot.sh            # End-to-end pipeline launcher
-├── slurm.sh                  # Legacy SLURM wrapper (see slurm/submit.sh)
+├── legacy/                   # Retired launchers (run_xseciot.sh, slurm.sh, d3_study_a.sh, phase1_smoke.sh)
 ├── slurm/                    # submit.sh launcher + job.sbatch for every simulation type
 └── README.md
 ```
@@ -53,8 +52,8 @@ scripts/
 | **`overall_stats_scraper.py`** | Parses logs into structured/tabular outputs                                     |
 | **`scanner.py`**               | Scans network devices (e.g., ports, OS detection) for data collection workflows |
 | **`run_sim.sh`**               | Convenience wrapper for FIRCE simulation runs                                   |
-| **`run_xseciot.sh`**           | Launches full XSecIoT pipeline (data → FIRCE)                                   |
-| **`slurm.sh`**                 | Example SLURM script for running experiments on HPC clusters                    |
+| **`legacy/run_xseciot.sh`**           | Launches full XSecIoT pipeline (data → FIRCE)                                   |
+| **`legacy/slurm.sh`**                 | Example SLURM script for running experiments on HPC clusters                    |
 
 ---
 
@@ -148,7 +147,7 @@ bash scripts/run_sim.sh
 ### Run full pipeline
 
 ```bash
-bash scripts/run_xseciot.sh
+bash scripts/legacy/run_xseciot.sh
 ```
 
 ---
@@ -190,7 +189,7 @@ Scripts assume schemas produced by FIRCE pipelines.
 
 ## HPC Usage (SLURM)
 
-`scripts/slurm/lab_day.sh` submits every deck simulation in one command; `scripts/slurm/submit.sh` is the per-profile launcher it calls, and `scripts/slurm/job.sbatch` is the job body. `scripts/slurm.sh` is a legacy wrapper with hardcoded paths.
+`scripts/slurm/lab_day.sh` submits every deck simulation in one command; `scripts/slurm/submit.sh` is the per-profile launcher it calls, and `scripts/slurm/job.sbatch` is the job body. `scripts/legacy/slurm.sh` is a legacy wrapper with hardcoded paths.
 
 ### Lab day
 
