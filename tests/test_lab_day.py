@@ -13,7 +13,12 @@ MODELS = ['phi4-mini', 'olmo2-7b', 'granite33-8b', 'llama31-8b']
 
 
 def run(*args, env=None, root=None):
-    full_env = {**os.environ, **(env or {})}
+    inherited = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith('SLURM_') and key != 'FIRCE_LLM_MODEL_ROOT'
+    }
+    full_env = {**inherited, **(env or {})}
     if root is not None:
         full_env['LAB_DAY_ROOT'] = str(root)
     return subprocess.run(
