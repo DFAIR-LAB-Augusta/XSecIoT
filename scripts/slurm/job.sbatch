@@ -15,8 +15,8 @@ export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 
-D2_SOURCES=(dfair unsw cic)
-TAU_DRIFT=(0.0 0.1 0.25 0.5 0.75)
+# shellcheck source=scripts/slurm/sweep_values.sh
+source scripts/slurm/sweep_values.sh
 
 SEED_ARGS=()
 RUN_ID=""

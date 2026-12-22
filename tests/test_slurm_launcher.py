@@ -1,4 +1,5 @@
 import os
+import re
 import shlex
 import subprocess
 
@@ -85,6 +86,24 @@ def test_sweep_profiles_are_one_gpu_array(profile, array):
     assert '--gres=gpu:1' in cmd
 
 
+def sweep_list(name):
+    text = SUBMIT.with_name('sweep_values.sh').read_text()
+    match = re.search(rf'^{name}=\(([^)]*)\)', text, re.MULTILINE)
+    assert match, name
+    return match.group(1).split()
+
+
+@pytest.mark.parametrize(
+    ['seeds', 'seed_args'],
+    [[5, []], [2, ['--seeds', '1', '2']]],
+)
+@pytest.mark.parametrize(['profile', 'values'], [['d2-sweep', 'D2_SOURCES'], ['tau-sweep', 'TAU_DRIFT']])
+def test_sweep_array_sizes_match_shared_lists(profile, values, seeds, seed_args):
+    (cmd,) = lines(dry_run(*seed_args, profile))
+    upper = len(sweep_list(values)) * seeds - 1
+    assert f'--array=0-{upper}%3' in cmd
+
+
 def test_every_profile_has_seven_day_limit():
     for profile in ['study-a', 'study-b', 'study-c', 'study-c-llm', 'd2-sweep', 'tau-sweep']:
         (cmd,) = lines(dry_run(profile))
@@ -159,6 +178,9 @@ def test_job_script_is_portable():
 
 
 def run_job(tmp_path, job, profile, run_prefix, seeds, task_id, *job_args):
+    scripts = tmp_path / 'scripts'
+    if not scripts.exists():
+        scripts.symlink_to(SUBMIT.parents[1])
     stubs = tmp_path / 'stubs'
     stubs.mkdir(exist_ok=True)
     argv_file = tmp_path / 'uv_argv.txt'
@@ -309,9 +331,6 @@ def test_run_sim_rejects_unknown_source(tmp_path):
 
 def sweep_tasks(tmp_path, profile, prefix, count):
     """Drive job.sbatch over every array task id; return (task id, firce calls) for each."""
-    scripts = tmp_path / 'scripts'
-    if not scripts.exists():
-        scripts.symlink_to(SUBMIT.parents[1])
     seeds = ','.join(SEEDS)
     tasks = []
     for task_id in range(count):
