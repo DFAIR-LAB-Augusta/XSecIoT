@@ -21,6 +21,7 @@ from firce.experiments.study_bc import (
     run_llm_arms,
     run_study_c,
     score_study_c_records,
+    summarize_across_seeds,
     summarize_groups,
     summarize_study_c,
 )
@@ -340,4 +341,7 @@ def run_experiment(
     if preset.describe is not None:
         config.update(preset.describe(data))
     write_results(run_dir, config, per_seed, scores, per_session)
+    if study_b:
+        seed_summaries = [json.loads((run_dir / f'seed_{seed}' / 'study_b.json').read_text()) for seed in seeds]
+        _dump_json(run_dir / 'study_b_summary.json', summarize_across_seeds(seed_summaries))
     return run_dir

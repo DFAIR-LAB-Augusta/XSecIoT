@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import json
+import statistics
 import time
 
 from collections import Counter
@@ -136,6 +137,43 @@ def explain_stream(
             groups[group] = {'explanations': explanations, 'latencies': latencies, 'rows': rows}
         result[name] = groups
     return {'baseline': np.median(background, axis=0), 'explainers': result}
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool)
+
+
+def summarize_across_seeds(per_seed: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """
+    Cross-seed Study B summary: each seed's `summarize_groups` output to mean, std, min and max per metric.
+
+    Every numeric scalar metric of each explainer and group becomes `{mean, std, min, max, n}` over the seeds
+    holding a non-null value; std is None with fewer than two seeds. Non-numeric entries (by-class mappings) are skipped.
+    """
+    out: dict[str, Any] = {}
+    for seed_summary in per_seed:
+        for explainer, groups in seed_summary.items():
+            for group, metrics in groups.items():
+                target = out.setdefault(explainer, {}).setdefault(group, {})
+                for metric, value in metrics.items():
+                    if _is_number(value):
+                        target.setdefault(metric, []).append(float(value))
+    return {
+        explainer: {
+            group: {
+                metric: {
+                    'mean': statistics.fmean(values),
+                    'std': statistics.stdev(values) if len(values) > 1 else None,
+                    'min': min(values),
+                    'max': max(values),
+                    'n': len(values),
+                }
+                for metric, values in metrics.items()
+            }
+            for group, metrics in groups.items()
+        }
+        for explainer, groups in out.items()
+    }
 
 
 def summarize_groups(

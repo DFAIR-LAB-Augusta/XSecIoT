@@ -426,7 +426,7 @@ def _scalar_metrics(table: pd.DataFrame, skip: Collection[str]) -> list[str]:
 
 def summarize(per_seed: dict[int, list[dict[str, Any]]], per_session: pd.DataFrame | None = None) -> pd.DataFrame:
     """
-    One row per rule x target x fa_mode with `<metric>_mean`, `<metric>_std` (between seeds), `<metric>_n` (non-null seeds) and `n_seeds`.
+    One row per rule x target x fa_mode with `<metric>_mean`, `<metric>_std`, `<metric>_min`, `<metric>_max` (between seeds), `<metric>_n` (non-null seeds) and `n_seeds`.
 
     With a non-empty `per_session` table (columns seed, session_id, the key columns and metrics), each row also
     carries `<metric>_session_std`, the std across sessions of each session's seed-mean (empty with one session),
@@ -435,7 +435,7 @@ def summarize(per_seed: dict[int, list[dict[str, Any]]], per_session: pd.DataFra
     table = pd.DataFrame([row for rows in per_seed.values() for row in rows])
     metrics = _scalar_metrics(table, _KEY_COLUMNS)
     table[metrics] = table[metrics].apply(pd.to_numeric)
-    grouped = table.groupby(list(_KEY_COLUMNS), sort=False)[metrics].agg(['mean', 'std'])
+    grouped = table.groupby(list(_KEY_COLUMNS), sort=False)[metrics].agg(['mean', 'std', 'min', 'max'])
     grouped.columns = [f'{metric}_{stat}' for metric, stat in grouped.columns]
     counts = table.groupby(list(_KEY_COLUMNS), sort=False)[metrics].count()
     for metric in metrics:

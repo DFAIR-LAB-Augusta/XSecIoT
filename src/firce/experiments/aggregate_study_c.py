@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import statistics
 
 from collections.abc import Sequence
 from pathlib import Path
@@ -46,6 +47,7 @@ def _across_seeds(values: list[float | None]) -> dict[str, Any]:
     used = [v for v in values if v is not None]
     return {
         'mean': sum(used) / len(used) if used else None,
+        'std': statistics.stdev(used) if len(used) > 1 else None,
         'min': min(used) if used else None,
         'max': max(used) if used else None,
         'n_seeds_used': len(used),
@@ -85,7 +87,7 @@ def load_seed_runs(paths: Sequence[Path]) -> list[dict[str, Any]]:
 
 
 def aggregate(runs: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Build the comparison: per arm, per-seed metrics, mean and min-max across seeds, and missing seeds."""
+    """Build the comparison: per arm, per-seed metrics, mean, SD and min-max across seeds, and missing seeds."""
     seeds = [run['seed'] for run in runs]
     per_arm: dict[str, dict[int, dict[str, Any]]] = {TEMPLATE: {}}
     for run in runs:
