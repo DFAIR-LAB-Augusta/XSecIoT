@@ -17,6 +17,7 @@ METRICS = (
     'nearest_class_accuracy',
     'parsed_rate',
 )
+COST_FIELDS = ('time_s', 'prompt_tokens', 'generated_tokens', 'gpu_peak_bytes')
 TEMPLATE = 'template'
 SUMMARY_NAME = 'study_c_summary.json'
 _SEED_DIR = re.compile(r'^seed_(\d+)$')
@@ -40,6 +41,7 @@ def _arm_values(stats: dict[str, Any]) -> dict[str, Any]:
         'novelty_call_accuracy': stats.get('novelty_call_accuracy'),
         'nearest_class_accuracy': stats.get('nearest_class_accuracy'),
         'parsed_rate': None if n_parsed is None or not n_rows else n_parsed / n_rows,
+        'cost': {field: ((stats.get('cost') or {}).get(field) or {}).get('mean') for field in COST_FIELDS},
     }
 
 
@@ -108,6 +110,19 @@ def aggregate(runs: Sequence[dict[str, Any]]) -> dict[str, Any]:
             'n_rows': {str(s): by_seed[s]['n_rows'] for s in seeds if s in by_seed},
             'n_parsed': {str(s): by_seed[s]['n_parsed'] for s in seeds if s in by_seed},
             'metrics': metrics,
+            'cost': {
+                field: {
+                    'per_seed': dict(
+                        zip(
+                            map(str, seeds),
+                            [by_seed[s]['cost'][field] if s in by_seed else None for s in seeds],
+                            strict=True,
+                        )
+                    ),
+                    **_across_seeds([by_seed[s]['cost'][field] if s in by_seed else None for s in seeds]),
+                }
+                for field in COST_FIELDS
+            },
         }
     runs_info = [
         {
@@ -164,13 +179,24 @@ def render_table(comparison: dict[str, Any]) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def render_cost_table(comparison: dict[str, Any]) -> str:
+    """Render the per-report cost as a Markdown table: each cell is the mean over seeds of the per-seed mean [min-max]."""
+    seeds = comparison['seeds']
+    header = ['arm', *COST_FIELDS]
+    lines = ['| ' + ' | '.join(header) + ' |', '|' + '---|' * len(header)]
+    for arm, data in comparison['arms'].items():
+        cells = [_cell(data['cost'][f], seeds) for f in COST_FIELDS]
+        lines.append('| ' + ' | '.join([arm, *cells]) + ' |')
+    return '\n'.join(lines) + '\n'
+
+
 def render_comparison_md(comparison: dict[str, Any]) -> str:
     """Render the full comparison document."""
     note = (
         'Cells are mean [min-max] over the seeds with a value (n = seeds used), then each seed. '
         'cls/device/timing are correct counts over n_rows; a null accuracy is skipped and a missing arm is not imputed.'
     )
-    return f'# Study C: LLM arms vs template\n\nSeeds: {", ".join(map(str, comparison["seeds"]))}\n\n{note}\n\n{render_table(comparison)}'
+    return f'# Study C: LLM arms vs template\n\nSeeds: {", ".join(map(str, comparison["seeds"]))}\n\n{note}\n\n{render_table(comparison)}\n## Cost per report\n\n{render_cost_table(comparison)}'
 
 
 def render_174_comment(comparison: dict[str, Any]) -> str:

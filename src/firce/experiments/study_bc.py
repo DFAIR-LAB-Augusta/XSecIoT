@@ -236,9 +236,17 @@ def run_study_c(
 
     records = []
     for explanation, context in zip(explanations, contexts, strict=True):
+        start = time.perf_counter()
+        template_report = generate_template_report(explanation, context)
+        template_report['cost'] = {
+            'time_s': time.perf_counter() - start,
+            'prompt_tokens': None,
+            'generated_tokens': None,
+            'gpu_peak_bytes': None,
+        }
         records.append({
             'predicted_class': explanation['predicted_class'],
-            'template_report': generate_template_report(explanation, context),
+            'template_report': template_report,
             'llm_report': generate_report(llm_backend, explanation, context) if llm_backend is not None else None,
         })
     return records
@@ -344,6 +352,24 @@ def _kind_stats(parts: list[tuple[dict[str, Any], tuple[float, float] | None]]) 
     }
 
 
+COST_FIELDS = ('time_s', 'prompt_tokens', 'generated_tokens', 'gpu_peak_bytes')
+
+
+def _cost_summary(reports: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Per cost field: n, mean, std, min and max over the reports that recorded it (older rows have no cost)."""
+    summary: dict[str, Any] = {}
+    for field in COST_FIELDS:
+        values = [r['cost'][field] for r in reports if r.get('cost') is not None and r['cost'].get(field) is not None]
+        summary[field] = {
+            'n': len(values),
+            'mean': float(np.mean(values)) if values else None,
+            'std': float(np.std(values, ddof=1)) if len(values) > 1 else None,
+            'min': min(values) if values else None,
+            'max': max(values) if values else None,
+        }
+    return summary
+
+
 def summarize_study_c(
     scored: Sequence[dict[str, Any]], records: Sequence[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
@@ -353,7 +379,8 @@ def summarize_study_c(
     The template and every arm get n_rows, n_attempt_matched, per-field counts of
     correct/incorrect/unsupported/not_claimed (timing None when not scored) and the mean of novelty_call_correct
     and nearest_class_correct over the rows where they are not None. `llm` is {arm: those stats plus n_parsed and
-    paths ({path: count}), both from `records`' `llm_reports` when given}, or None without LLM arms.
+    paths ({path: count}), both from `records`' `llm_reports` when given}, or None without LLM arms. With `records`,
+    the template and each arm also get `cost`: per field of COST_FIELDS, n, mean, std, min and max.
     """
     template = [(s['scores']['template'], s['attempt_span']) for s in scored]
     arms = list(dict.fromkeys(arm for s in scored for arm in (s['scores']['llm'] or {})))
@@ -367,7 +394,11 @@ def summarize_study_c(
                 reports = [r['llm_reports'][arm] for r in records if arm in (r.get('llm_reports') or {})]
                 llm[arm]['n_parsed'] = sum(bool(report.get('parsed', True)) for report in reports)
                 llm[arm]['paths'] = dict(Counter(report.get('path', 'n/a') for report in reports))
-    return {'template': _kind_stats(template), 'llm': llm}
+                llm[arm]['cost'] = _cost_summary(reports)
+    template_stats = _kind_stats(template)
+    if records is not None:
+        template_stats['cost'] = _cost_summary([r['template_report'] for r in records])
+    return {'template': template_stats, 'llm': llm}
 
 
 def _arm_file(seed_dir: Path, arm: dict[str, Any]) -> Path:
