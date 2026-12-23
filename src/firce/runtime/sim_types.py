@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from firce.conformalEval.adaptive_sig_ctlr import AdaptiveSignificanceController
     from firce.drift_monitor.base import DriftMonitor
     from firce.models.feedforward_binary import FeedForwardBinary
+    from firce.runtime.guarded import PendingPromotion
     from firce.utils.circular_logger import CircularDequeLogger
     from firce.utils.config import SimulationConfig
     from firce.utils.perf_stats import PerformanceStats
@@ -36,3 +37,5 @@ class SimulationRuntime:
     label_encoder: Any | None = None
     llm_backend: Any | None = None
     novelty_reports: list = field(default_factory=list)
+    guarded_log: list[dict[str, Any]] = field(default_factory=list)
+    guarded_pending: PendingPromotion | None = None

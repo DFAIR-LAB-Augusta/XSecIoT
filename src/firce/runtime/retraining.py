@@ -13,6 +13,7 @@ from firce.models.feedforward_binary import FeedForwardBinary
 from firce.models.feedforward_multiclass import FeedForwardMulticlass
 from firce.runtime.bootstrap import SimulationRuntime
 from firce.runtime.constants import FULL_DROP_COLS, _label_column
+from firce.runtime.guarded import apply_guarded_policy, install_artifacts, split_holdout
 from firce.utils.circular_logger import CircularDequeLogger
 from firce.utils.config import ModelType
 from fire.preprocessing import clean_data
@@ -39,29 +40,45 @@ def retrain_runtime(runtime: SimulationRuntime) -> None:
     if runtime.config.is_unsw:
         df_log = _prune_unsw_retraining_frame(df_log)
 
+    df_fit, df_holdout = (df_log, None)
+    if runtime.config.guarded:
+        df_fit, df_holdout = split_holdout(df_log, runtime.config.guarded_holdout)
+    model_dir = _train_candidate(runtime, df_fit)
+    candidate = _load_retrained_artifacts(runtime, model_dir)
+
+    if df_holdout is None:
+        install_artifacts(runtime, candidate)
+    else:
+        apply_guarded_policy(runtime, candidate, df_holdout)
+
+    _fit_monitor_on_retrained_data(runtime, df_log)
+
+
+def _train_candidate(runtime: SimulationRuntime, df_fit: pd.DataFrame) -> Path:
+    """
+    Train retrained artifacts on the given frame.
+
+    Args:
+        runtime: Mutable simulation runtime.
+        df_fit: Frame to train on.
+
+    Returns:
+        Directory containing the trained artifacts.
+    """
     if runtime.config.model_type == ModelType.BINARY:
-        model_dir = train_ce_binary(
+        return train_ce_binary(
             runtime.config,
             runtime.config.log_path.as_posix(),
             runtime.perf_stats,
-            df_log,
+            df_fit,
         )
-    else:
-        model_dir = train_ce_multiclass(
-            runtime.config,
-            runtime.config.log_path.as_posix(),
-            variant=runtime.config.model_variant,
-            use_pca=runtime.config.use_pca,
-            df_log=df_log,
-        )
-
-    scaler, pca, model, label_encoder = _load_retrained_artifacts(runtime, model_dir)
-    runtime.scaler = scaler
-    runtime.pca = pca
-    runtime.model = model
-    runtime.label_encoder = label_encoder
-
-    _fit_monitor_on_retrained_data(runtime, df_log)
+    return train_ce_multiclass(
+        runtime.config,
+        runtime.config.log_path.as_posix(),
+        variant=runtime.config.model_variant,
+        use_pca=runtime.config.use_pca,
+        df_log=df_fit,
+    )
 
 
 def _load_retraining_frame(runtime: SimulationRuntime) -> pd.DataFrame:

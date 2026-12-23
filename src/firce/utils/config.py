@@ -162,6 +162,10 @@ class SimulationConfig(BaseModel):
 
     drift_threshold: float = 0.0
 
+    guarded: bool = False
+    guarded_holdout: float = 0.2
+    guarded_delta: float = 0.0
+
     novelty_enabled: bool = False
     novelty_tau: float = 0.6
     novelty_alpha: float = 0.3
@@ -189,6 +193,14 @@ class SimulationConfig(BaseModel):
         """Validate that `drift_threshold` (tau_d) lies in [0, 1)."""
         if not (0.0 <= value < 1.0):
             raise ValueError('drift_threshold must be in [0, 1)')
+        return value
+
+    @field_validator('guarded_holdout')
+    @classmethod
+    def _guarded_holdout_in_open_unit_interval(cls, value: float) -> float:
+        """Validate that `guarded_holdout` lies in (0, 1)."""
+        if not (0.0 < value < 1.0):
+            raise ValueError('guarded_holdout must be in (0, 1)')
         return value
 
     @field_validator('novelty_tau', 'novelty_alpha', 'novelty_sample_rate')
