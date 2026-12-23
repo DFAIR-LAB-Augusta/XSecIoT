@@ -111,7 +111,7 @@ def test_d3_driver_writes_no_session_outputs(run_dir):
         for m in metrics
         if not isinstance(json.loads((path / 'seed_0' / 'metrics.json').read_text())[0][m], dict | list | str)
     ]
-    expected = {*KEYS, 'n_seeds'} | {f'{m}_{stat}' for m in scalar for stat in ('mean', 'std', 'n')}
+    expected = {*KEYS, 'n_seeds'} | {f'{m}_{stat}' for m in scalar for stat in ('mean', 'std', 'min', 'max', 'n')}
     assert columns == expected
 
 
