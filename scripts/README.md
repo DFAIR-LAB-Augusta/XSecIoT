@@ -256,6 +256,21 @@ Defaults are partition `batch`, 10 CPUs, 64G. Override with `SLURM_PARTITION`, `
 
 ---
 
+## Direction 4 edge profiling
+
+`firce.edge_profile` replays a flow CSV through ingest, features, inference, drift, maintenance and reporting, then writes one JSON with per-stage timings, mean and p99 per-flow latency, peak RSS and percent of device RAM, throughput, and pass/fail fields for the slide 31 targets (mean latency <= 250 ms, p99 <= 1 s, memory <= 70% of device RAM, soak without a crash; the 24 h target is recorded next to the hours actually run). The default `template` model never imports torch, so it runs on the template-only tiers. `--load` selects `benign`, `attack` or `drift` stress; `--soakHours` takes fractions.
+
+| Tier | Command |
+| --- | --- |
+| Jetson Orin Nano Super 8 GB | `uv run python -m firce.edge_profile flows.csv --out edge-jetson.json --model feedforward --soakHours 24` |
+| MacBook Pro M1 Max 64 GB | `uv run python -m firce.edge_profile flows.csv --out edge-m1max.json --model feedforward --soakHours 24` |
+| Acer Aspire A515-54 i5 8 GB | `uv run python -m firce.edge_profile flows.csv --out edge-acer.json --soakHours 24` |
+| Raspberry Pi 3 Model B 1 GB | `uv run python -m firce.edge_profile flows.csv --out edge-pi3.json --soakHours 24` |
+
+Pass `--deviceRamMb` when the detected RAM is not the device's. Quick check on any machine: `uv run python -m firce.edge_profile tests/fixtures/edge_flows.csv --out /tmp/edge.json`.
+
+---
+
 ## Notes
 
 * These scripts are intentionally lightweight and loosely coupled
