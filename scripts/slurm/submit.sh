@@ -15,12 +15,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 JOB="scripts/slurm/job.sbatch"
 THROTTLE=3
 LIMIT=7-00:00:00
-D2_SOURCES=3
-TAU_VALUES=5
 PRIMARY=(--preset rg3 --modelVariant feedforward --useMLP --ceType ice)
 OUT=(--out datasets/RG3_derived/results)
 LLM_MODELS=(phi4-mini olmo2-7b granite33-8b llama31-8b)
 LLM_STRATEGIES=(zero_shot few_shot cot)
+# shellcheck source=scripts/slurm/sweep_values.sh
+source "$ROOT/scripts/slurm/sweep_values.sh"
 
 usage() {
   cat >&2 <<USAGE
@@ -64,7 +64,7 @@ for p in "${PROFILES[@]}"; do
 done
 
 CSV="$(IFS=,; echo "${SEEDS[*]}")"
-STAMP="$(date +%Y%m%d)"
+STAMP="$(date +%Y%m%d-%H%M%S)"
 PARTITION="${SLURM_PARTITION:-batch}"
 CPUS="${SLURM_CPUS:-10}"
 MEM="${SLURM_MEM:-64G}"
@@ -77,7 +77,10 @@ submit() {
     "--output=logs/slurm/%x_%A_%a.out")
   ((gpu)) && cmd+=(--gres=gpu:1)
   [[ -n "$array" ]] && cmd+=("--array=$array")
-  cmd+=("$JOB" "$profile" "${RUN_PREFIX:-$profile-$STAMP}" "$CSV" -- "$@")
+  local prefix="${RUN_PREFIX:-$profile-$STAMP}"
+  # job.sbatch prepends the profile to sweep workdirs, so their default prefix is the bare stamp.
+  case "$profile" in d2-sweep|tau-sweep) prefix="${RUN_PREFIX:-$STAMP}" ;; esac
+  cmd+=("$JOB" "$profile" "$prefix" "$CSV" -- "$@")
   if ((DRY)); then
     printf '%q ' "${cmd[@]}"; printf '\n'
   else
@@ -99,8 +102,8 @@ for profile in "${PROFILES[@]}"; do
       submit "$profile" "$LIMIT" 1 "$ARRAY" "${PRIMARY[@]}" --studyB --studyBExplainer both --studyC \
         --noveltyLlmModels "${LLM_MODELS[@]}" --noveltyPromptStrategies "${LLM_STRATEGIES[@]}" "${OUT[@]}"
       ;;
-    d2-sweep) submit "$profile" "$LIMIT" 1 "$(array_for "$D2_SOURCES")" ;;
-    tau-sweep) submit "$profile" "$LIMIT" 1 "$(array_for "$TAU_VALUES")" ;;
+    d2-sweep) submit "$profile" "$LIMIT" 1 "$(array_for "${#D2_SOURCES[@]}")" ;;
+    tau-sweep) submit "$profile" "$LIMIT" 1 "$(array_for "${#TAU_DRIFT[@]}")" ;;
     custom)
       ((${#CUSTOM_ARGS[@]})) || { echo "custom needs '-- <firce.experiments args>'" >&2; usage; exit 2; }
       submit "$profile" "$LIMIT" "$GPU" "$ARRAY" "${CUSTOM_ARGS[@]}"

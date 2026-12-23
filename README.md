@@ -138,8 +138,11 @@ uv run firce \
 
 ### Run full pipeline
 
+Submits every deck simulation to Slurm.
+
 ```bash
-bash scripts/legacy/run_xseciot.sh
+bash scripts/slurm/lab_day.sh --dry-run   # preview
+bash scripts/slurm/lab_day.sh             # real submit (or: make lab-day)
 ```
 
 ---
