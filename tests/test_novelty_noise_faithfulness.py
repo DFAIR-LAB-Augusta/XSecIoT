@@ -71,3 +71,40 @@ def test_noise_faithfulness_empty_input_gives_none():
     result = _run(np.empty((0, 10)), [])
     for block in result.values():
         assert block == {'fraction': None, 'mean_diff': None, 'n': 0}
+
+
+def _summarize(monkeypatch, stream, reference):
+    from firce.experiments import study_bc
+
+    seen = {}
+
+    def fake(model, rows, explanations, names, std, low, high, top_k, scales, seed):
+        seen.update(std=std, low=low, high=high)
+        return {}
+
+    monkeypatch.setattr(study_bc, 'evaluate_noise_faithfulness', fake)
+    explained = {
+        'baseline': None,
+        'explainers': {'shap': {'known': {'explanations': [], 'latencies': [], 'rows': []}}},
+    }
+    summary = study_bc.summarize_groups(
+        _FirstFeatureModel(), stream, NAMES, explained, (0.1,), 0, noise_reference_features=reference
+    )
+    return summary['shap']['known'], seen
+
+
+def test_summarize_groups_scales_noise_by_the_given_reference(monkeypatch):
+    stream = np.random.default_rng(1).normal(size=(30, 10))
+    reference = 3.0 * np.random.default_rng(2).normal(size=(20, 10))
+    metrics, seen = _summarize(monkeypatch, stream, reference)
+    np.testing.assert_allclose(seen['std'], reference.std(axis=0))
+    np.testing.assert_allclose(seen['low'], reference.min(axis=0))
+    assert metrics['noise_reference'] == 'train'
+    assert metrics['noise_reference_n'] == 20
+
+
+def test_summarize_groups_falls_back_to_the_stream_reference(monkeypatch):
+    stream = np.random.default_rng(1).normal(size=(30, 10))
+    metrics, seen = _summarize(monkeypatch, stream, None)
+    np.testing.assert_allclose(seen['std'], stream.std(axis=0))
+    assert metrics['noise_reference'] == 'stream'

@@ -147,7 +147,8 @@ def test_d3_driver_study_outputs(run_dir):
             )
             for scale in ('0.05', '0.1', '0.25'):
                 assert {f'noise_faithfulness_{scale}_{k}' for k in ('fraction', 'mean_diff', 'n')} <= set(groups[group])
-            assert groups[group]['noise_reference'] == 'stream'
+            assert groups[group]['noise_reference'] == 'train'
+            assert 0 < groups[group]['noise_reference_n'] <= 5000
     n_unknown = study_b['shap']['unknown']['n_explained']
     assert 1 <= n_unknown <= 3
     reports = [json.loads(line) for line in (path / 'seed_0' / 'study_c.jsonl').read_text().splitlines()]

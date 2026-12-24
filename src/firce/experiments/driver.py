@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 BC_RULE = 'combined'
 BC_TARGET = 0.05
+NOISE_REFERENCE_MAX_ROWS = 5000
 BC_FA_MODE = 'per_class'
 
 
@@ -109,6 +110,16 @@ def load_manifest_backend(name: str) -> Any:
     )
 
 
+def _train_noise_reference(
+    runtime: SimulationRuntime, train: pd.DataFrame, preset: DatasetPreset, seed: int
+) -> np.ndarray:
+    """Monitor features of at most NOISE_REFERENCE_MAX_ROWS train rows (seeded sample when larger)."""
+    sample = train.drop(columns='provenance', errors='ignore')
+    if len(sample) > NOISE_REFERENCE_MAX_ROWS:
+        sample = sample.sample(n=NOISE_REFERENCE_MAX_ROWS, random_state=seed)
+    return score_frame(runtime, sample, preset).features
+
+
 def _study_bc(
     runtime: SimulationRuntime,
     stream: Any,
@@ -118,6 +129,8 @@ def _study_bc(
     seed_dir: Path,
     seed: int,
     *,
+    train: pd.DataFrame,
+    preset: DatasetPreset,
     study_b: bool,
     study_c: bool,
     n_samples: int,
@@ -140,7 +153,10 @@ def _study_bc(
             for explanation in group['explanations']:
                 explanation['predicted_class'] = by_code[str(explanation['predicted_class'])]
     if study_b:
-        summary = summarize_groups(runtime.monitor.model, stream.features, names, explained, noise_scales, seed)
+        train_features = _train_noise_reference(runtime, train, preset, seed)
+        summary = summarize_groups(
+            runtime.monitor.model, stream.features, names, explained, noise_scales, seed, train_features
+        )
         _dump_json(seed_dir / 'study_b.json', {e: summary[e] for e in selected})
     if study_c:
         unknown = explained['explainers']['shap']['unknown']
@@ -304,6 +320,8 @@ def run_experiment(
                 names,
                 seed_dir,
                 seed,
+                train=split.train,
+                preset=preset,
                 study_b=study_b,
                 study_c=study_c,
                 n_samples=study_b_samples,

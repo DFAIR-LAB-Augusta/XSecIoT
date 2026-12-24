@@ -189,6 +189,7 @@ def summarize_groups(
     explained: dict[str, Any],
     noise_scales: Sequence[float] = (),
     noise_seed: int = 0,
+    noise_reference_features: np.ndarray | None = None,
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """
     Summarise each explainer's known and unknown group (output of `explain_stream`).
@@ -198,12 +199,16 @@ def summarize_groups(
     faithfulness_k.
 
     With `noise_scales`, each group also gets noise_faithfulness_<s>_{fraction,mean_diff,n} per scale s
-    (sigma = s x the per-feature std of `stream_features`, clipped to their [min, max]) and
-    noise_reference = 'stream'.
+    (sigma = s x the per-feature std of the reference, clipped to its [min, max]), noise_reference and
+    noise_reference_n. The reference is `noise_reference_features` (noise_reference = 'train') when given,
+    else `stream_features` (noise_reference = 'stream').
     """
     summary: dict[str, dict[str, dict[str, Any]]] = {}
     top_k = min(_FAITHFULNESS_K, len(feature_names) // 2)
-    reference = np.asarray(stream_features, dtype=float)
+    noise_source = 'stream' if noise_reference_features is None else 'train'
+    reference = np.asarray(
+        stream_features if noise_reference_features is None else noise_reference_features, dtype=float
+    )
     for name, groups in explained['explainers'].items():
         summary[name] = {}
         for group, data in groups.items():
@@ -239,7 +244,8 @@ def summarize_groups(
                 )
                 for scale, block in noise.items():
                     metrics.update({f'noise_faithfulness_{scale:g}_{key}': value for key, value in block.items()})
-                metrics['noise_reference'] = 'stream'
+                metrics['noise_reference'] = noise_source
+                metrics['noise_reference_n'] = len(reference)
             metrics['n_explained'] = len(explanations)
             summary[name][group] = metrics
     return summary
