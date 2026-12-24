@@ -200,7 +200,7 @@ make lab-day ARGS=--dry-run        # or: bash scripts/slurm/lab_day.sh --dry-run
 make lab-day                       # or: bash scripts/slurm/lab_day.sh
 ```
 
-`lab_day.sh` runs a preflight (no `sbatch`), prints one `WARNING:` line per profile whose inputs are missing (RG3 configs and data, LLM checkpoints under `models/` or `$FIRCE_LLM_MODEL_ROOT`, the CETrain, UNSW, CIC and CEFlows2 CSVs), then calls `submit.sh` once per profile with no job dependencies and prints a summary line. Warnings never abort. If an `sbatch` fails, it stops, exits non-zero and lists the profiles not submitted. Narrow the set with `--only a,b,c,c-llm,d2-sweep,tau-sweep` or `--skip ...`; `--seeds` and `--runPrefix` pass through to `submit.sh`.
+`lab_day.sh` runs a preflight (no `sbatch`), prints one `WARNING:` line per profile whose inputs are missing (RG3 configs and data, LLM checkpoints under `models/` or `$FIRCE_LLM_MODEL_ROOT`, the CETrain, UNSW, CIC and CEFlows2 CSVs), then calls `submit.sh` once per profile with no job dependencies and prints a summary line. Warnings never abort. If an `sbatch` fails, it stops, exits non-zero and lists the profiles not submitted. Narrow the set with `--only a,b,c,c-llm,d2-sweep,tau-sweep,guarded-sweep` or `--skip ...`; `--seeds` and `--runPrefix` pass through to `submit.sh`.
 
 | Profile | Array tasks | What one task is |
 | --- | --- | --- |
@@ -210,6 +210,9 @@ make lab-day                       # or: bash scripts/slurm/lab_day.sh
 | `study-c-llm` | 5 | one seed (4 models x 3 strategies, 1 GPU) |
 | `d2-sweep` | 15 | one (source, seed) |
 | `tau-sweep` | 25 | one (tau_d, seed) |
+| `guarded-sweep` | 15 | one (source, seed), with `--guarded` |
+
+`guarded-sweep` runs the same 375-run d2 grid (3 sources x 5 seeds x 5 CE types x 5 runs) with `--guarded` on every `firce` call, so each retrain swap passes the macro-F1 holdout check. It doubles cluster time; pass `lab_day.sh --skip guarded-sweep` when cluster time is short.
 
 Every job asks for `7-00:00:00`. Check the partition allows it before submitting:
 
@@ -240,6 +243,7 @@ scripts/slurm/submit.sh [--seeds ...] [--gpu] custom -- <firce.experiments args>
 | `study-c-llm` | `study-c-llm-rg3` flags (4 models x 3 strategies) | 1 | 7 days |
 | `d2-sweep` | `bash scripts/run_sim.sh` Direction 2, one task per (source, seed) | 1 | 7 days |
 | `tau-sweep` | `bash scripts/run_sim.sh` tau_d sweep, one task per (tau_d, seed) | 1 | 7 days |
+| `guarded-sweep` | `bash scripts/run_sim.sh --guarded`, the d2-sweep grid with the guarded retrain swap, one task per (source, seed) | 1 | 7 days |
 | `custom` | your `firce.experiments` args | with `--gpu` | 7 days |
 
 All use the primary model (`--modelVariant feedforward --useMLP --ceType ice`). Several profiles can go in one call. `--dry-run` prints each `sbatch` command and submits nothing.
@@ -252,7 +256,7 @@ Defaults are partition `batch`, 10 CPUs, 64G. Override with `SLURM_PARTITION`, `
 
 ### Resuming
 
-`study-c-llm` passes `--runId <prefix>-seed<seed>`; the prefix defaults to `study-c-llm-<YYYYMMDD>`. Resubmit with the same `--runPrefix` to resume each seed's run directory and skip finished LLM arms.
+`study-c-llm` passes `--runId <prefix>-seed<seed>`; the prefix defaults to `study-c-llm-<YYYYMMDD-HHMMSS>`. Resubmit with the same `--runPrefix` to resume each seed's run directory and skip finished LLM arms.
 
 ---
 
@@ -277,7 +281,7 @@ CPU tiers use `--modelVariant rf` or `xgb`; the Jetson and M1 use feedforward wi
 * They may assume specific dataset formats used in FIRCE experiments
 * Errors are often due to schema mismatches — verify upstream pipeline outputs
 * Deck vs code: the deck's τ_d is `--driftThreshold` in code, default 0.0 (any flagged row retrains); 0.5 is one point of the tau-sweep grid
-* Deck vs code: Study B faithfulness is reported both as deletion-to-baseline and as Gaussian noise perturbation at s = 0.05, 0.1, 0.25 (`--studyBNoiseScales`; sigma = s x the stream's per-feature std, recorded as `noise_reference`)
+* Deck vs code: Study B faithfulness is reported both as deletion-to-baseline and as Gaussian noise perturbation at s = 0.05, 0.1, 0.25 (`--studyBNoiseScales`; sigma = s x the train-split per-feature sample std, recorded as `noise_reference = train`)
 
 ---
 

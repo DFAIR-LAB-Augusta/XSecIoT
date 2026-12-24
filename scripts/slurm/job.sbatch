@@ -31,6 +31,12 @@ case "$PROFILE" in
     WORKDIR="datasets/RG3_derived/sim_runs/$PROFILE-$RUN_PREFIX/${SOURCE}_seed${SEED}"
     SWEEP_ARGS=(--source "$SOURCE" --seed "$SEED" --workdir "$WORKDIR")
     ;;
+  guarded-sweep)
+    SOURCE="${D2_SOURCES[$((TASK / ${#SEEDS[@]}))]}"
+    SEED="${SEEDS[$((TASK % ${#SEEDS[@]}))]}"
+    WORKDIR="datasets/RG3_derived/sim_runs/$PROFILE-$RUN_PREFIX/${SOURCE}_seed${SEED}"
+    SWEEP_ARGS=(--source "$SOURCE" --seed "$SEED" --workdir "$WORKDIR" --guarded)
+    ;;
   tau-sweep)
     TAU="${TAU_DRIFT[$((TASK / ${#SEEDS[@]}))]}"
     SEED="${SEEDS[$((TASK % ${#SEEDS[@]}))]}"

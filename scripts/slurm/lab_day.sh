@@ -3,7 +3,7 @@
 #
 #   scripts/slurm/lab_day.sh [--dry-run] [--only a,b,...] [--skip x,y,...] [submit.sh options]
 #
-# Profiles: study-a study-b study-c study-c-llm d2-sweep tau-sweep. --only/--skip accept a profile
+# Profiles: study-a study-b study-c study-c-llm d2-sweep tau-sweep guarded-sweep. --only/--skip accept a profile
 # name or its short form (a, b, c, c-llm). A preflight lists missing inputs per profile as warnings
 # and never aborts. Exit code is non-zero when any submission fails; later profiles are not
 # submitted after a failure and are named in the error.
@@ -13,7 +13,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ROOT="${LAB_DAY_ROOT:-$REPO}"
-ALL=(study-a study-b study-c study-c-llm d2-sweep tau-sweep)
+ALL=(study-a study-b study-c study-c-llm d2-sweep tau-sweep guarded-sweep)
 LLM_MODELS=(phi4-mini olmo2-7b granite33-8b llama31-8b)
 CE_TRAIN=datasets/CETrain/combined_data.csv
 CE_FLOWS=datasets/CEFlows2/CEFlows2_merged.csv
@@ -31,7 +31,7 @@ canon() {
     b) CANON=study-b ;;
     c) CANON=study-c ;;
     c-llm) CANON=study-c-llm ;;
-    study-a|study-b|study-c|study-c-llm|d2-sweep|tau-sweep) CANON="$1" ;;
+    study-a|study-b|study-c|study-c-llm|d2-sweep|tau-sweep|guarded-sweep) CANON="$1" ;;
     *) echo "unknown profile: $1" >&2; usage; exit 2 ;;
   esac
 }
@@ -92,7 +92,7 @@ missing_for() {
         done
       fi
       ;;
-    d2-sweep)
+    d2-sweep|guarded-sweep)
       for f in $CE_TRAIN datasets/UNSW_NB15/NF-UNSW-NB15-v3.csv datasets/CIC_UNSW/NF-CICIDS2018-v3.csv $CE_FLOWS; do
         [[ -e "$ROOT/$f" ]] || echo "$f"
       done

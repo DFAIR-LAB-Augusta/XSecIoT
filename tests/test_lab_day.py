@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 LAB_DAY = Path(__file__).resolve().parents[1] / 'scripts' / 'slurm' / 'lab_day.sh'
-PROFILES = ['study-a', 'study-b', 'study-c', 'study-c-llm', 'd2-sweep', 'tau-sweep']
+PROFILES = ['study-a', 'study-b', 'study-c', 'study-c-llm', 'd2-sweep', 'tau-sweep', 'guarded-sweep']
 MODELS = ['phi4-mini', 'olmo2-7b', 'granite33-8b', 'llama31-8b']
 
 
@@ -64,7 +64,7 @@ def test_bare_dry_run_submits_every_profile_once(tmp_path):
 def test_only_and_skip_narrow_the_set(tmp_path):
     only = run('--dry-run', '--only', 'a,b', root=tmp_path)
     assert [profile_of(x) for x in sbatch_lines(only)] == ['study-a', 'study-b']
-    skip = run('--dry-run', '--skip', 'd2-sweep,tau-sweep,c-llm', root=tmp_path)
+    skip = run('--dry-run', '--skip', 'd2-sweep,tau-sweep,guarded-sweep,c-llm', root=tmp_path)
     assert [profile_of(x) for x in sbatch_lines(skip)] == ['study-a', 'study-b', 'study-c']
 
 
@@ -83,7 +83,7 @@ def warning_for(result, profile):
 def test_preflight_warns_per_profile_naming_missing_paths(tmp_path):
     result = run('--dry-run', root=tmp_path)
     assert result.returncode == 0
-    assert len(sbatch_lines(result)) == 6
+    assert len(sbatch_lines(result)) == 7
     for profile in ['study-a', 'study-b', 'study-c']:
         line = warning_for(result, profile)
         for path in ['configs/rg3/sessions.toml', 'configs/rg3/devices_vlan30.toml', 'datasets/RG3']:
@@ -178,3 +178,19 @@ def test_study_a_day_and_benign_warnings_clear_with_a_ready_manifest(tmp_path):
 def test_other_profiles_skip_the_manifest_warnings(tmp_path):
     result = run('--dry-run', '--only', 'b', root=manifest_root(tmp_path, 'schema = 1\n'))
     assert 'benign' not in result.stdout
+
+
+def test_guarded_sweep_is_the_d2_grid_with_guarded_flag(tmp_path):
+    result = run('--dry-run', '--only', 'guarded-sweep', root=tmp_path)
+    assert result.returncode == 0
+    (line,) = sbatch_lines(result)
+    tokens = shlex.split(line)
+    for token in ['--array=0-14%3', '--gres=gpu:1', '--cpus-per-task=10', '--mem=64G']:
+        assert token in tokens
+    job = (LAB_DAY.parent / 'job.sbatch').read_text()
+    block = job.split('  guarded-sweep)\n', 1)[1].split(';;', 1)[0]
+    assert 'D2_SOURCES[$((TASK / ${#SEEDS[@]}))]' in block
+    assert 'SEEDS[$((TASK % ${#SEEDS[@]}))]' in block
+    assert 'WORKDIR="datasets/RG3_derived/sim_runs/$PROFILE-$RUN_PREFIX/' in block
+    assert '--guarded' in block
+    assert 'd2-sweep' not in block
