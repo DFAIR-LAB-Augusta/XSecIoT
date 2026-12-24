@@ -1,33 +1,62 @@
+import ast
 import json
-import subprocess
-import sys
 
 from pathlib import Path
 
 import pytest
 
+from firce import edge_profile
 from firce.edge_profile import STAGES, main
 
 FIXTURE = Path(__file__).parent / 'fixtures' / 'edge_flows.csv'
+FIRCE_FLAGS = ['--modelVariant', 'dt', '--ceType', 'ice', '--chunk_size', '40', '--useCircularLogger']
 
 
-def _run(tmp_path: Path, *extra: str) -> dict:
+def _run(tmp_path: Path, *extra: str, firce_flags: list[str] = FIRCE_FLAGS) -> dict:
     out = tmp_path / 'edge.json'
-    assert main([str(FIXTURE), '--out', str(out), '--deviceRamMb', '1024', *extra]) == 0
+    argv = [str(FIXTURE), str(FIXTURE), '--out', str(out), '--deviceRamMb', '1024', *extra, '--', *firce_flags]
+    assert main(argv) == 0
     return json.loads(out.read_text())
 
 
-def test_report_has_stage_latency_memory_and_throughput(tmp_path):
+@pytest.fixture
+def in_tmp(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
+def test_report_times_every_stage_of_the_real_runtime(tmp_path, in_tmp, monkeypatch):
+    calls = []
+    real = edge_profile.process_chunk
+    monkeypatch.setattr(
+        edge_profile, 'process_chunk', lambda runtime, chunk, num: (calls.append(num), real(runtime, chunk, num))[1]
+    )
+
     result = _run(tmp_path)
-    assert set(result['stage_seconds_total']) == set(STAGES)
+
+    assert calls == [0, 1, 2, 3]
+    assert result['chunks_processed'] == 4
     assert result['flows_processed'] == 150
+    assert set(result['stage_seconds_total']) == set(STAGES)
+    for stage in ('ingest', 'features', 'inference', 'drift'):
+        assert result['stage_seconds_total'][stage] > 0
+    assert 'maintenance' in result['stage_seconds_total']
+    assert 'reporting' in result['stage_seconds_total']
     assert 0 < result['latency_ms']['mean'] <= result['latency_ms']['p99']
     assert result['peak_rss_mb'] > 0
     assert result['peak_rss_percent_of_device_ram'] == pytest.approx(result['peak_rss_mb'] / 1024 * 100, rel=0.01)
     assert result['throughput_flows_per_s'] > 0
+    assert result['config']['modelVariant'] == 'dt'
+    assert result['config']['ceType'] == 'ice'
+    assert result['config']['monitorType'] == 'ce'
+    assert result['config']['useMLP'] is False
 
 
-def test_target_checks_and_soak_record(tmp_path):
+def test_firce_flags_reach_the_config(tmp_path, in_tmp):
+    result = _run(tmp_path, firce_flags=[*FIRCE_FLAGS, '--useMLP'])
+    assert result['config']['useMLP'] is True
+
+
+def test_target_checks_and_soak_record(tmp_path, in_tmp):
     result = _run(tmp_path)
     assert set(result['checks']) == {
         'mean_latency_ok',
@@ -43,38 +72,30 @@ def test_target_checks_and_soak_record(tmp_path):
     assert result['soak']['crashed'] is False
 
 
-def test_fractional_soak_loops_replay(tmp_path):
+def test_short_soak_does_not_pass_the_24_hour_target(tmp_path, in_tmp):
     single = _run(tmp_path)
     soaked = _run(tmp_path, '--soakHours', '0.0003')
     assert soaked['flows_processed'] > single['flows_processed']
-    assert 0 < soaked['soak']['hours_run'] < 0.01
+    assert 0 < soaked['soak']['hours_run'] < 24
+    assert soaked['soak']['crashed'] is False
+    assert soaked['checks']['soak_completed_ok'] is False
+    assert soaked['checks']['all_pass'] is False
 
 
-@pytest.mark.parametrize('load', ['benign', 'attack', 'drift'])
-def test_stress_loads_run(tmp_path, load):
-    assert _run(tmp_path, '--load', load)['config']['load'] == load
+def test_detected_drift_times_the_real_retrain(tmp_path, in_tmp, monkeypatch):
+    monkeypatch.setattr('firce.runtime.inference._detect_chunk_drift', lambda runtime, clean_chunk: True)
+    result = _run(tmp_path, '--load', 'drift')
+    assert result['config']['load'] == 'drift'
+    assert result['stage_seconds_total']['maintenance'] > 0
 
 
-def test_template_path_runs_with_torch_blocked(tmp_path):
-    out = tmp_path / 'edge.json'
-    code = f"""
-import importlib.abc, sys
-
-class _Block(importlib.abc.MetaPathFinder):
-    def find_spec(self, name, path=None, target=None):
-        if name == 'torch' or name.startswith('torch.'):
-            raise ImportError('torch blocked')
-
-sys.meta_path.insert(0, _Block())
-from firce.edge_profile import main
-assert main([{str(FIXTURE)!r}, '--out', {str(out)!r}]) == 0
-assert 'torch' not in sys.modules
-"""
-    done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=False)
-    assert done.returncode == 0, done.stderr
-    assert json.loads(out.read_text())['flows_processed'] == 150
+@pytest.mark.parametrize('load', ['benign', 'attack'])
+def test_label_loads_select_subsets(tmp_path, in_tmp, load):
+    result = _run(tmp_path, '--load', load)
+    assert 0 < result['flows_processed'] < 150
 
 
-def test_feedforward_model_path(tmp_path):
-    pytest.importorskip('torch')
-    assert _run(tmp_path, '--model', 'feedforward')['config']['model'] == 'feedforward'
+def test_profiler_defines_no_model_or_drift_detector_of_its_own():
+    tree = ast.parse(Path(edge_profile.__file__).read_text())
+    classes = {node.name for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
+    assert classes == {'_Profile', '_ChunkTimes'}

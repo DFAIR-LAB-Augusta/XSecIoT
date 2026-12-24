@@ -4,6 +4,7 @@ import logging
 import time
 import warnings
 
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -33,6 +34,8 @@ from fire.preprocessing import clean_data
 from fire.simulations import preprocess_chunk
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
     import xgboost as xgb
 
     from sklearn.base import ClassifierMixin
@@ -42,6 +45,32 @@ if TYPE_CHECKING:
     from firce.runtime.sim_types import SimulationRuntime
 
 logger = logging.getLogger(__name__)
+
+_stage_timer: Callable[[str, float], None] | None = None
+
+
+def set_stage_timer(timer: Callable[[str, float], None] | None) -> None:
+    """
+    Install (or clear with None) a callback that receives ``(stage, seconds)`` for each pipeline stage.
+
+    Stages are ingest, features, inference, drift, maintenance and reporting. With no timer installed the
+    stage spans do nothing, so simulation runs are unaffected.
+    """
+    global _stage_timer
+    _stage_timer = timer
+
+
+@contextmanager
+def _stage(name: str) -> Iterator[None]:
+    timer = _stage_timer
+    if timer is None:
+        yield
+        return
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        timer(name, time.perf_counter() - start)
 
 
 def predict_row(
@@ -160,18 +189,22 @@ def process_chunk(
     """
     start_iter = time.perf_counter()
 
-    clean_chunk, ground_truth = _prepare_chunk(runtime, chunk)
+    with _stage('ingest'):
+        clean_chunk, ground_truth = _prepare_chunk(runtime, chunk)
     _process_chunk_rows(runtime, clean_chunk, ground_truth)
 
-    novelty_result = _score_chunk_novelty(runtime, clean_chunk)
-    if novelty_result is not None:
-        novelty_flags, x_monitor = novelty_result
-        _log_novelty_counts(chunk_num, novelty_flags, ground_truth)
-        _generate_novelty_reports(runtime, clean_chunk, x_monitor, novelty_flags)
+    with _stage('reporting'):
+        novelty_result = _score_chunk_novelty(runtime, clean_chunk)
+        if novelty_result is not None:
+            novelty_flags, x_monitor = novelty_result
+            _log_novelty_counts(chunk_num, novelty_flags, ground_truth)
+            _generate_novelty_reports(runtime, clean_chunk, x_monitor, novelty_flags)
 
-    drift_detected = _detect_chunk_drift(runtime, clean_chunk)
+    with _stage('drift'):
+        drift_detected = _detect_chunk_drift(runtime, clean_chunk)
     if drift_detected:
-        _handle_detected_drift(runtime, chunk_num)
+        with _stage('maintenance'):
+            _handle_detected_drift(runtime, chunk_num)
 
     runtime.perf_stats.iteration_times.append(time.perf_counter() - start_iter)
 
@@ -232,21 +265,23 @@ def _process_chunk_rows(
         if raw_row.isnull().all():
             logger.warning('Row %d is empty.', row_index)
 
-        x_row = _build_row_features(raw_row)
+        with _stage('features'):
+            x_row = _build_row_features(raw_row)
 
         if x_row.empty:
             logger.warning('Row %d is empty after preprocessing.', row_index)
 
         row_to_log = x_row.copy()
-        prediction = predict_row(
-            x_row,
-            DROP_COLS,
-            runtime.scaler,
-            runtime.pca,
-            runtime.config,
-            runtime.model,
-            PRED_THRESHOLD,
-        )
+        with _stage('inference'):
+            prediction = predict_row(
+                x_row,
+                DROP_COLS,
+                runtime.scaler,
+                runtime.pca,
+                runtime.config,
+                runtime.model,
+                PRED_THRESHOLD,
+            )
 
         if runtime.config.model_type == ModelType.BINARY:
             if prediction not in (0, 1):
