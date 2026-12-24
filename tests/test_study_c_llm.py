@@ -89,7 +89,7 @@ def test_scores_and_summary_count_each_arm(tmp_path):
     scored = score_study_c_records(records, range(4), stream, None, KNOWN, ['Held'])
     summary = summarize_study_c(scored, records)
 
-    assert set(summary) == {'template', 'llm'}
+    assert set(summary) == {'template', 'llm', 'consistency'}
     assert summary['template']['n_rows'] == 4
     zero, cot = summary['llm']['m1:zero_shot'], summary['llm']['m1:cot']
     assert zero['n_rows'] == cot['n_rows'] == 4

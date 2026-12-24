@@ -1,0 +1,17 @@
+{
+  "_source": "~/dfair/repos/CAPEX/docs/superpowers/specs/2026-09-03-attack-library-expansion-design.md, section 'Categories' (technique ids per attack category). Only classes the doc ties to a category are listed; flood classes, DNS/mDNS variants and other classes it does not name are absent.",
+  "map": {
+    "Nmap_Service_Detection": ["T1595", "T1046"],
+    "SSDP_Discovery": ["T1595", "T1046"],
+    "Banner_Grab_HTTP": ["T1595", "T1046"],
+    "Hydra_HTTP_Default_Creds": ["T1110", "T1078.001"],
+    "Hydra_Telnet_Mirai_Creds": ["T1110", "T1078.001"],
+    "Slowloris": ["T1499.002", "T1499.004", "T1190"],
+    "HTTP_Fuzz": ["T1190"],
+    "C2_Beacon": ["T1071"],
+    "Exfil_Sim": ["T1041"],
+    "SSDP_Reflection": ["T1498.002"],
+    "ARP_Spoof_Gateway_MITM": ["T1557.002"],
+    "ARP_Spoof_Bidirectional_MITM": ["T1557.002"]
+  }
+}

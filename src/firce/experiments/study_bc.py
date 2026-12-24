@@ -22,6 +22,8 @@ from firce.novelty.report_scoring import (
     FlowTruth,
     extract_claims,
     score_claims,
+    score_consistency,
+    score_naming,
 )
 from firce.novelty.template_report import generate_template_report
 from firce.utils.config import ModelVariant
@@ -295,7 +297,9 @@ def score_study_c_records(
         held_out: Held-out class names.
 
     Returns:
-        One dict per record: `scores` ({'template', 'llm'}; llm is {arm: scores}, or None without LLM arms) and `attempt_span`.
+        One dict per record: `scores` ({'template', 'llm'}; llm is {arm: scores}, or None without LLM arms),
+        `attempt_span`, `naming` ({'template', 'llm'}: True/False/None per report, see `score_naming`) and
+        `claims` ({arm: Claims}, or None without LLM arms; the input to the consistency score).
     """
     held_out = list(held_out)
     classes = [*class_vocab, *held_out]
@@ -314,15 +318,21 @@ def score_study_c_records(
             )
         }
         arm_reports = record.get('llm_reports')
-        scores['llm'] = (
-            {
-                arm: score_claims(extract_claims(report['raw_output'], classes, devices), truth, held_out)
-                for arm, report in arm_reports.items()
-            }
+        llm_claims = (
+            {arm: extract_claims(report['raw_output'], classes, devices) for arm, report in arm_reports.items()}
             if arm_reports
             else None
         )
-        out.append({'scores': scores, 'attempt_span': span})
+        scores['llm'] = (
+            {arm: score_claims(claims, truth, held_out) for arm, claims in llm_claims.items()} if llm_claims else None
+        )
+        naming = {
+            'template': score_naming(record['template_report'], truth['true_label'], classes),
+            'llm': {arm: score_naming(report, truth['true_label'], classes) for arm, report in arm_reports.items()}
+            if arm_reports
+            else None,
+        }
+        out.append({'scores': scores, 'attempt_span': span, 'naming': naming, 'claims': llm_claims})
     return out
 
 
@@ -370,6 +380,23 @@ def _cost_summary(reports: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return summary
 
 
+def _model_consistency(scored: Sequence[dict[str, Any]]) -> dict[str, float | None]:
+    """Per model, the mean over records of `score_consistency` across that model's strategies (arm '<model>__<strategy>')."""
+    by_model: dict[str, list[float | None]] = {}
+    for s in scored:
+        per_model: dict[str, list[Any]] = {}
+        for arm, claims in (s.get('claims') or {}).items():
+            per_model.setdefault(arm.split('__', 1)[0], []).append(claims)
+        for model, group in per_model.items():
+            by_model.setdefault(model, []).append(score_consistency(group))
+    return {model: _mean_or_none(values) for model, values in by_model.items()}
+
+
+def _mean_or_none(values: list[float | None]) -> float | None:
+    used = [v for v in values if v is not None]
+    return float(np.mean(used)) if used else None
+
+
 def summarize_study_c(
     scored: Sequence[dict[str, Any]], records: Sequence[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
@@ -381,8 +408,11 @@ def summarize_study_c(
     and nearest_class_correct over the rows where they are not None. `llm` is {arm: those stats plus n_parsed and
     paths ({path: count}), both from `records`' `llm_reports` when given}, or None without LLM arms. With `records`,
     the template and each arm also get `cost`: per field of COST_FIELDS, n, mean, std, min and max.
+    The template and each arm get `naming_rate` (mean of `naming` over reports that name something, None if none do);
+    the summary adds `consistency` ({model: mean agreement across its strategies}, None without LLM arms).
     """
     template = [(s['scores']['template'], s['attempt_span']) for s in scored]
+    naming = [s['naming'] for s in scored if 'naming' in s]
     arms = list(dict.fromkeys(arm for s in scored for arm in (s['scores']['llm'] or {})))
     llm: dict[str, Any] | None = None
     if arms:
@@ -390,15 +420,17 @@ def summarize_study_c(
         for arm in arms:
             parts = [(s['scores']['llm'][arm], s['attempt_span']) for s in scored if arm in (s['scores']['llm'] or {})]
             llm[arm] = _kind_stats(parts)
+            llm[arm]['naming_rate'] = _accuracy([n['llm'][arm] for n in naming if arm in (n['llm'] or {})])
             if records is not None:
                 reports = [r['llm_reports'][arm] for r in records if arm in (r.get('llm_reports') or {})]
                 llm[arm]['n_parsed'] = sum(bool(report.get('parsed', True)) for report in reports)
                 llm[arm]['paths'] = dict(Counter(report.get('path', 'n/a') for report in reports))
                 llm[arm]['cost'] = _cost_summary(reports)
     template_stats = _kind_stats(template)
+    template_stats['naming_rate'] = _accuracy([n['template'] for n in naming])
     if records is not None:
         template_stats['cost'] = _cost_summary([r['template_report'] for r in records])
-    return {'template': template_stats, 'llm': llm}
+    return {'template': template_stats, 'llm': llm, 'consistency': _model_consistency(scored) if llm else None}
 
 
 def _arm_file(seed_dir: Path, arm: dict[str, Any]) -> Path:

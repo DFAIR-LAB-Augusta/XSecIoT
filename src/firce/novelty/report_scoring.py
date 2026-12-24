@@ -11,10 +11,15 @@ flow's truth. Both are pure functions with no model or file access.
 Protocol is not a claim field.
 """
 
+import json
 import re
 
 from datetime import datetime, timezone
-from typing import Iterable, Optional, TypedDict
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Optional, Sequence, TypedDict
+
+from firce.classes import canonicalize_label
 
 CORRECT = 'correct'
 INCORRECT = 'incorrect'
@@ -25,6 +30,8 @@ _NEAREST_RE = re.compile(r'nearest(?:\s+(?:to|class))?\s*[:=]?\s*(?:class\s+)?',
 _LABEL_RE = re.compile(r'suggested_label\s*:\s*(.*)', re.IGNORECASE)
 _UNKNOWN_RE = re.compile(r'^\W*(?:unknown|novel)\b', re.IGNORECASE)
 _UNIX_RE = re.compile(r'(?<![\d.])\d{9,10}(?:\.\d+)?(?![\d.]*\d)')
+_TECHNIQUE_RE = re.compile(r'\bT\d{4}(?:\.\d{3})?\b')
+_TECHNIQUE_MAP_PATH = Path(__file__).parent / 'data' / 'class_technique_map.json'
 _ISO_RE = re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?')
 
 
@@ -178,3 +185,66 @@ def score_claims(claims: Claims, truth: FlowTruth, held_out: Iterable[str]) -> C
         novelty_call_correct=novelty_correct,
         nearest_class_correct=class_correct,
     )
+
+
+CONSISTENCY_FIELDS = ('nearest_class', 'device', 'novelty_call')
+
+
+@lru_cache(maxsize=1)
+def load_class_technique_map() -> dict[str, tuple[str, ...]]:
+    """Load {class: MITRE technique ids} from data/class_technique_map.json (classes the CAPEX design doc ties)."""
+    raw = json.loads(_TECHNIQUE_MAP_PATH.read_text())['map']
+    return {name: tuple(ids) for name, ids in raw.items()}
+
+
+def _technique_matches(claimed: str, mapped: Iterable[str]) -> bool:
+    return any(claimed == t or claimed.startswith(f'{t}.') or t.startswith(f'{claimed}.') for t in mapped)
+
+
+def _nearest_line_techniques(text: str) -> list[str]:
+    found: list[str] = []
+    for anchor in _NEAREST_RE.finditer(text):
+        line = text[anchor.end() :].split('\n', 1)[0]
+        found += _TECHNIQUE_RE.findall(line)
+    return found
+
+
+def score_naming(
+    report: Mapping[str, Any],
+    true_label: str,
+    class_vocab: Iterable[str],
+    technique_map: Mapping[str, Sequence[str]] | None = None,
+) -> Optional[bool]:
+    """
+    Score whether a report names its flow's true class.
+
+    The names read are the report's suggested_label and its 'nearest ...' class. A name counts as correct when it is
+    the true class or a technique id the map ties to the true class (a sub-technique matches its parent and vice
+    versa). Returns True if any name is correct, False if the report names something but nothing correct, and None
+    when it names no class or technique.
+    """
+    mapped = (load_class_technique_map() if technique_map is None else technique_map).get(true_label, ())
+    vocab = _longest_first(class_vocab)
+    raw = str(report.get('raw_output') or '')
+    suggested = str(report.get('suggested_label') or '').strip()
+    classes = [c for c in (_match_at(suggested, 0, vocab) if suggested else None, _find_class(raw, vocab)) if c]
+    try:
+        classes.append(canonicalize_label(suggested))
+    except ValueError:
+        pass
+    techniques = _TECHNIQUE_RE.findall(suggested) + _nearest_line_techniques(raw)
+    if not classes and not techniques:
+        return None
+    return true_label in classes or any(_technique_matches(t, mapped) for t in techniques)
+
+
+def score_consistency(claims_by_strategy: Sequence[Claims]) -> Optional[float]:
+    """
+    Fraction of CONSISTENCY_FIELDS on which every claim set agrees (an omitted claim counts as a value).
+
+    Returns None for fewer than two claim sets, since nothing is compared.
+    """
+    if len(claims_by_strategy) < 2:
+        return None
+    agree = sum(len({repr(c[field]) for c in claims_by_strategy}) == 1 for field in CONSISTENCY_FIELDS)
+    return agree / len(CONSISTENCY_FIELDS)
