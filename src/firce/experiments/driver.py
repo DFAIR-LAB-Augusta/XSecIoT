@@ -122,6 +122,7 @@ def _study_bc(
     study_c: bool,
     n_samples: int,
     study_b_explainer: str,
+    noise_scales: Sequence[float],
     llm_backend: Any,
     llm_backend_type: str | None,
     llm_arms: Sequence[dict[str, Any]],
@@ -139,7 +140,7 @@ def _study_bc(
             for explanation in group['explanations']:
                 explanation['predicted_class'] = by_code[str(explanation['predicted_class'])]
     if study_b:
-        summary = summarize_groups(runtime.monitor.model, stream.features, names, explained)
+        summary = summarize_groups(runtime.monitor.model, stream.features, names, explained, noise_scales, seed)
         _dump_json(seed_dir / 'study_b.json', {e: summary[e] for e in selected})
     if study_c:
         unknown = explained['explainers']['shap']['unknown']
@@ -178,6 +179,7 @@ def run_experiment(
     study_c: bool = False,
     study_b_samples: int = 50,
     study_b_explainer: str = 'shap',
+    study_b_noise_scales: Sequence[float] = (0.05, 0.1, 0.25),
     llm_backend_type: str | None = None,
     llm_model_path: str | None = None,
     llm_models: Sequence[str] = (),
@@ -200,6 +202,7 @@ def run_experiment(
         study_c: Also write template reports to `seed_<k>/study_c.jsonl`.
         study_b_samples: Maximum flows explained per seed.
         study_b_explainer: Explainers written to `study_b.json`: 'shap', 'lime' or 'both'.
+        study_b_noise_scales: Noise scales s (sigma = s x feature std) of the Study B noise-perturbation faithfulness.
         llm_backend_type: Local LLM backend type for Study C reports.
         llm_model_path: Model name or path for that backend.
         llm_models: Manifest model names; each runs every strategy in `llm_strategies` as one Study C arm.
@@ -305,6 +308,7 @@ def run_experiment(
                 study_c=study_c,
                 n_samples=study_b_samples,
                 study_b_explainer=study_b_explainer,
+                noise_scales=study_b_noise_scales,
                 llm_backend=llm_backend,
                 llm_backend_type=llm_backend_type,
                 llm_arms=llm_arms,
@@ -326,6 +330,7 @@ def run_experiment(
         'study_b': study_b,
         'study_b_samples': study_b_samples,
         'study_b_explainer': study_b_explainer,
+        'study_b_noise_scales': list(study_b_noise_scales),
         'study_c': study_c,
         'llm_backend_type': llm_backend_type,
         'llm_model_path': llm_model_path,

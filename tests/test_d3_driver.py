@@ -125,6 +125,7 @@ def test_d3_driver_config_records_arguments(run_dir):
     assert config['study_c'] is True
     assert config['study_b_samples'] == 3
     assert config['study_b_explainer'] == 'both'
+    assert config['study_b_noise_scales'] == [0.05, 0.1, 0.25]
     assert config['git_sha']
     assert set(config['val_strategy']) == {'0', '1'}
     assert set(config['val_strategy'].values()) <= {'block', 'stratified'}
@@ -144,6 +145,9 @@ def test_d3_driver_study_outputs(run_dir):
             assert {'latency_mean_seconds', 'faithfulness_fraction', 'faithfulness_k', 'n_explained'} <= set(
                 groups[group]
             )
+            for scale in ('0.05', '0.1', '0.25'):
+                assert {f'noise_faithfulness_{scale}_{k}' for k in ('fraction', 'mean_diff', 'n')} <= set(groups[group])
+            assert groups[group]['noise_reference'] == 'stream'
     n_unknown = study_b['shap']['unknown']['n_explained']
     assert 1 <= n_unknown <= 3
     reports = [json.loads(line) for line in (path / 'seed_0' / 'study_c.jsonl').read_text().splitlines()]

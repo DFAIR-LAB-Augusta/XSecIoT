@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from firce.novelty.evaluation import evaluate_explanation_faithfulness, evaluate_explanation_utility
+from firce.novelty.evaluation import (
+    evaluate_explanation_faithfulness,
+    evaluate_explanation_utility,
+    evaluate_noise_faithfulness,
+)
 from firce.novelty.explain import explain_with_lime, explain_with_shap
 from firce.novelty.report_scoring import (
     CORRECT,
@@ -183,6 +187,8 @@ def summarize_groups(
     stream_features: np.ndarray,
     feature_names: Sequence[str],
     explained: dict[str, Any],
+    noise_scales: Sequence[float] = (),
+    noise_seed: int = 0,
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """
     Summarise each explainer's known and unknown group (output of `explain_stream`).
@@ -190,9 +196,14 @@ def summarize_groups(
     Each group gets latency and consistency metrics, faithfulness metrics and n_explained; an empty group
     gets None values and an empty by-class mapping. Faithfulness uses k = min(5, n_features // 2), recorded as
     faithfulness_k.
+
+    With `noise_scales`, each group also gets noise_faithfulness_<s>_{fraction,mean_diff,n} per scale s
+    (sigma = s x the per-feature std of `stream_features`, clipped to their [min, max]) and
+    noise_reference = 'stream'.
     """
     summary: dict[str, dict[str, dict[str, Any]]] = {}
     top_k = min(_FAITHFULNESS_K, len(feature_names) // 2)
+    reference = np.asarray(stream_features, dtype=float)
     for name, groups in explained['explainers'].items():
         summary[name] = {}
         for group, data in groups.items():
@@ -213,6 +224,22 @@ def summarize_groups(
                 )
             )
             metrics['faithfulness_k'] = top_k
+            if noise_scales:
+                noise = evaluate_noise_faithfulness(
+                    model,
+                    stream_features[data['rows']],
+                    explanations,
+                    list(feature_names),
+                    reference.std(axis=0),
+                    reference.min(axis=0),
+                    reference.max(axis=0),
+                    top_k,
+                    noise_scales,
+                    noise_seed,
+                )
+                for scale, block in noise.items():
+                    metrics.update({f'noise_faithfulness_{scale:g}_{key}': value for key, value in block.items()})
+                metrics['noise_reference'] = 'stream'
             metrics['n_explained'] = len(explanations)
             summary[name][group] = metrics
     return summary
