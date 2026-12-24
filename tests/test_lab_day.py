@@ -12,6 +12,17 @@ PROFILES = ['study-a', 'study-b', 'study-c', 'study-c-llm', 'd2-sweep', 'tau-swe
 MODELS = ['phi4-mini', 'olmo2-7b', 'granite33-8b', 'llama31-8b']
 
 
+MANIFEST_READY = """schema = 1
+[[session]]
+tag = "a"
+day = "2027-01-15"
+change_points = [{unix = 1.0, kind = "benign"}]
+[[session]]
+tag = "b"
+day = "2027-01-16"
+"""
+
+
 def run(*args, env=None, root=None):
     inherited = {
         key: value
@@ -99,6 +110,7 @@ def test_preflight_honours_llm_model_root_and_stays_quiet_when_present(tmp_path)
     for rel in ['configs/rg3/sessions.toml', 'configs/rg3/devices_vlan30.toml']:
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).touch()
+    (root / 'configs/rg3/sessions.toml').write_text(MANIFEST_READY)
     (root / 'datasets/RG3').mkdir(parents=True)
     models = tmp_path / 'models'
     result = run('--dry-run', '--only', 'a,c-llm', root=root, env={'FIRCE_LLM_MODEL_ROOT': str(models)})
@@ -134,3 +146,35 @@ def test_failed_submission_stops_and_names_unsubmitted_profiles(tmp_path):
     assert 'not submitted: study-c study-c-llm' in result.stderr
     for done in ['study-a', 'study-b']:
         assert f'not submitted: {done}' not in result.stderr
+
+
+def manifest_root(tmp_path, body):
+    root = tmp_path / 'root'
+    for rel in ['configs/rg3/devices_vlan30.toml']:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).touch()
+    (root / 'configs/rg3/sessions.toml').write_text(body)
+    (root / 'datasets/RG3').mkdir(parents=True)
+    return root
+
+
+def test_study_a_warns_without_benign_change_point_or_second_day(tmp_path):
+    root = manifest_root(tmp_path, 'schema = 1\n[[session]]\ntag = "a"\nday = "2027-01-15"\n')
+    result = run('--dry-run', '--only', 'a', root=root)
+    assert result.returncode == 0
+    assert 'WARNING: study-a: no benign change-point session (#213): add change_points' in result.stdout
+    assert (
+        'WARNING: study-a: one capture day: slide-69 day variance needs sessions on two or more days' in result.stdout
+    )
+    assert len(sbatch_lines(result)) == 1
+
+
+def test_study_a_day_and_benign_warnings_clear_with_a_ready_manifest(tmp_path):
+    result = run('--dry-run', '--only', 'a', root=manifest_root(tmp_path, MANIFEST_READY))
+    assert result.returncode == 0
+    assert 'WARNING' not in result.stdout
+
+
+def test_other_profiles_skip_the_manifest_warnings(tmp_path):
+    result = run('--dry-run', '--only', 'b', root=manifest_root(tmp_path, 'schema = 1\n'))
+    assert 'benign' not in result.stdout

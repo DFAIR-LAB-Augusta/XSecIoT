@@ -30,6 +30,7 @@ ADDED_COLUMNS = ('Label', 'device_id', 'session_id', 'provenance')
 GT_SPLITS = ('known_eval', 'heldout_eval')
 GT_SOURCE_COLUMNS = ('device', 'label', 'attempt', 'start_unix', 'end_unix')
 GT_COLUMNS = ('tag', *GT_SOURCE_COLUMNS)
+CHANGE_POINT_COLUMNS = ('tag', 'unix', 'kind', 'device', 'note')
 
 
 class RG3LoadError(ValueError):
@@ -53,13 +54,24 @@ def _empty_gt() -> pd.DataFrame:
     return pd.DataFrame({column: [] for column in GT_COLUMNS})
 
 
+def _change_points_frame(entries: list[SessionEntry]) -> pd.DataFrame:
+    rows = [
+        (entry.tag, point.unix, point.kind, point.device, point.note)
+        for entry in entries
+        for point in entry.change_points
+    ]
+    return pd.DataFrame(rows, columns=list(CHANGE_POINT_COLUMNS))
+
+
 @dataclass(frozen=True)
 class RG3Load:
-    """Loaded RG3 splits, the stream sessions' ground-truth attempts and the report."""
+    """Loaded RG3 splits, the stream sessions' ground-truth attempts, change points, capture days and the report."""
 
     frames: dict[str, pd.DataFrame]
     report: RG3Report
     gt: pd.DataFrame = field(default_factory=_empty_gt)
+    change_points: pd.DataFrame = field(default_factory=lambda: _change_points_frame([]))
+    session_days: dict[str, str] = field(default_factory=dict)
 
     def format_report(self) -> list[str]:
         """Text lines describing per-session drops, per-split class counts and absent classes."""
@@ -251,6 +263,7 @@ def load_rg3(manifest: RG3Manifest | None = None, devices: DeviceMap | None = No
     gt_parts = [_read_gt(manifest.data_root, entry) for split in GT_SPLITS for entry in manifest.sessions_in(split)]
     gt = pd.concat(gt_parts, ignore_index=True) if gt_parts else _empty_gt()
     gt_attempts, unmatched_gt = _gt_report(gt, frames)
+    stream_entries = [entry for split in GT_SPLITS for entry in manifest.sessions_in(split)]
     class_counts = {split: dict(Counter(f['Label'])) if 'Label' in f else {} for split, f in frames.items()}
     seen = {cls for counts in class_counts.values() for cls in counts}
     absent = tuple(c for c in (*KNOWN_CLASSES, *DEFAULT_HELD_OUT) if c not in seen)
@@ -263,7 +276,13 @@ def load_rg3(manifest: RG3Manifest | None = None, devices: DeviceMap | None = No
         gt_attempts=gt_attempts,
         unmatched_gt=unmatched_gt,
     )
-    return RG3Load(frames=frames, report=report, gt=gt)
+    return RG3Load(
+        frames=frames,
+        report=report,
+        gt=gt,
+        change_points=_change_points_frame(stream_entries),
+        session_days={entry.tag: entry.day for entry in stream_entries if entry.day},
+    )
 
 
 def load_rg3_preset(preset: DatasetPreset) -> RG3Load:

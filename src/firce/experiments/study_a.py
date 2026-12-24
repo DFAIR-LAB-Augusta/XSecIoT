@@ -88,14 +88,45 @@ def _stable_sessions(
     return sessions
 
 
+def _benign_spans(change_points: pd.DataFrame | None, device: Any) -> list[tuple[float, float]]:
+    """(unix, unix) spans of the benign change points that apply to `device`."""
+    if change_points is None:
+        return []
+    applies = change_points['device'].isna() | (change_points['device'] == device)
+    return [(float(unix), float(unix)) for unix in change_points.loc[applies, 'unix']]
+
+
+def _benign_sessions(stream: ScoredSplit, lookback_s: float, change_points: pd.DataFrame) -> list[dict[str, Any]]:
+    sessions: list[dict[str, Any]] = []
+    for point in change_points.itertuples(index=False):
+        mask = np.ones(len(stream.timestamp), dtype=bool)
+        if stream.session_id is not None:
+            mask &= stream.session_id == point.tag
+        if isinstance(point.device, str):
+            mask &= stream.device == point.device
+        rows = np.flatnonzero(mask)
+        rows = rows[np.argsort(stream.timestamp[rows], kind='stable')]
+        times = stream.timestamp[rows]
+        in_window = (times >= point.unix - lookback_s) & (times <= point.unix + lookback_s)
+        sessions.append({
+            'session_type': 'benign',
+            'device': point.device if isinstance(point.device, str) else None,
+            'index': rows[in_window],
+            'change_point': float(point.unix),
+            'tag': point.tag,
+        })
+    return sessions
+
+
 def build_sessions(
     stream: ScoredSplit,
     held_out: Collection[str],
     lookback_s: float = DEFAULT_LOOKBACK_S,
     gt_windows: pd.DataFrame | None = None,
+    change_points: pd.DataFrame | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Build attack and stable sessions from a stream (decision D5).
+    Build attack, benign and stable sessions from a stream (decision D5).
 
     Without `gt_windows`, per device, time-sorted, each contiguous run of held-out flows
     (consecutive gaps <= lookback_s) is one attack session with window [first held-out
@@ -108,13 +139,20 @@ def build_sessions(
     = start_unix and `label` kept; an attempt with no rows still yields a session with an empty
     index. Stable windows must also not overlap any GT attempt of that device, whatever its label.
 
+    With `change_points` (columns tag, unix, device; from the manifest, #213), each row is one benign session:
+    the rows of that capture session (all of the stream when it carries no session ids) in
+    [unix - lookback_s, unix + lookback_s], restricted to the row's device when it names one, with
+    change_point = unix. Stable windows must not overlap a benign change point of their device either.
+
     Returns:
         Dicts with `session_type`, `device`, `index` (stream row positions, time-sorted)
-        and `change_point` (None for stable sessions); GT attack sessions also carry `label`.
+        and `change_point` (None for stable sessions); GT attack sessions also carry `label` and benign
+        sessions carry `tag`.
     """
     held_out = list(held_out)
     is_held_out = np.isin(stream.y_true, held_out)
     sessions: list[dict[str, Any]] = []
+    benign = _benign_sessions(stream, lookback_s, change_points) if change_points is not None else []
     if gt_windows is not None:
         attempts = gt_windows[gt_windows['label'].isin(held_out)]
         for attempt in attempts.itertuples(index=False):
@@ -138,6 +176,7 @@ def build_sessions(
         if gt_windows is not None:
             device_gt = gt_windows[gt_windows['device'] == device]
             blocked = list(zip(device_gt['start_unix'], device_gt['end_unix'], strict=True))
+            blocked += _benign_spans(change_points, device)
             sessions.extend(_stable_sessions(rows, times, held, device, lookback_s, blocked))
             continue
         held_times = times[held]
@@ -152,8 +191,8 @@ def build_sessions(
                     'index': rows[in_window],
                     'change_point': start,
                 })
-        sessions.extend(_stable_sessions(rows, times, held, device, lookback_s))
-    return sessions
+        sessions.extend(_stable_sessions(rows, times, held, device, lookback_s, _benign_spans(change_points, device)))
+    return [*sessions, *benign]
 
 
 def _rates_by_class(flags: np.ndarray, y_true: np.ndarray) -> dict[str, float]:
@@ -221,9 +260,21 @@ def _delay_metrics(stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[di
     delays_s: list[float] = []
     delays_flows: list[float] = []
     n_attack = n_detected = n_without_flows = stable_alerts = stable_flows = 0
+    benign_alerts = benign_flows = n_benign_alerted = 0
+    benign_delays_s: list[float] = []
+    n_benign = sum(session['session_type'] == 'benign' for session in sessions)
     by_class: dict[str, dict[str, int]] = {}
     for session in sessions:
         index = session['index']
+        if session['session_type'] == 'benign':
+            result = evaluate_detection_delay(stream.timestamp[index], flags[index], 'benign')
+            benign_alerts += result['false_alerts']
+            benign_flows += result['n_flows']
+            alerted = stream.timestamp[index][flags[index] & (stream.timestamp[index] >= session['change_point'])]
+            if alerted.size:
+                n_benign_alerted += 1
+                benign_delays_s.append(float(alerted.min() - session['change_point']))
+            continue
         result = evaluate_detection_delay(
             stream.timestamp[index], flags[index], session['session_type'], session['change_point']
         )
@@ -245,7 +296,18 @@ def _delay_metrics(stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[di
         else:
             stable_alerts += result['false_alerts']
             stable_flows += result['n_flows']
+    benign = (
+        {
+            'n_benign_sessions': n_benign,
+            'n_benign_alerted': n_benign_alerted,
+            'benign_fa_rate': benign_alerts / benign_flows if benign_flows else None,
+            'median_benign_delay_s': _median(benign_delays_s),
+        }
+        if n_benign
+        else {}
+    )
     return {
+        **benign,
         'n_attack_sessions': n_attack,
         'n_detected': n_detected,
         'n_attack_sessions_without_flows': n_without_flows,
@@ -323,6 +385,8 @@ def evaluate_seed_sessions(
     fa_targets: Sequence[float] = DEFAULT_FA_TARGETS,
     lookback_s: float = DEFAULT_LOOKBACK_S,
     gt_windows: pd.DataFrame | None = None,
+    change_points: pd.DataFrame | None = None,
+    session_days: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """
     Evaluate every rule at every false-alert target and matching mode for one seed, pooled and per session.
@@ -338,6 +402,8 @@ def evaluate_seed_sessions(
         gt_windows: Ground-truth attempts (device, label, start_unix, end_unix) that define attack sessions and
             their change points; None builds sessions from the first held-out flow of each burst. A `tag`
             column names the held-out session each attempt belongs to.
+        change_points: Benign change points (columns tag, unix, device) that define benign sessions; None builds none.
+        session_days: Capture day of each stream session tag; session rows carry it as `day`.
 
     Returns:
         Pooled rows: one per rule in NOVELTY_RULES, target in fa_targets and mode in FA_MODES, with the threshold,
@@ -351,14 +417,19 @@ def evaluate_seed_sessions(
     names = np.asarray(class_names)
     if names.shape[0] != stream.probas.shape[1]:
         raise ValueError(f'class_names has {names.shape[0]} entries for {stream.probas.shape[1]} probability columns')
-    sessions = build_sessions(stream, held_out, lookback_s, gt_windows)
+    sessions = build_sessions(stream, held_out, lookback_s, gt_windows, change_points)
     by_session: dict[str, tuple[np.ndarray, ScoredSplit, list[dict[str, Any]]]] = {}
     if stream.session_id is not None:
         for session_id in sorted(pd.unique(stream.session_id)):
             mask = stream.session_id == session_id
             part = _subset(stream, mask)
             part_gt = gt_windows[gt_windows['tag'] == session_id] if gt_windows is not None else None
-            by_session[str(session_id)] = (mask, part, build_sessions(part, held_out, lookback_s, part_gt))
+            part_points = change_points[change_points['tag'] == session_id] if change_points is not None else None
+            by_session[str(session_id)] = (
+                mask,
+                part,
+                build_sessions(part, held_out, lookback_s, part_gt, part_points),
+            )
 
     rows: list[dict[str, Any]] = []
     session_rows: list[dict[str, Any]] = []
@@ -381,8 +452,10 @@ def evaluate_seed_sessions(
                 })
                 for session_id, (mask, part, part_sessions) in by_session.items():
                     metrics = _stream_metrics(part, flags[mask], scores[mask], held_out, names, part_sessions)
+                    day = (session_days or {}).get(session_id)
                     session_rows.append({
                         'session_id': session_id,
+                        **({'day': day} if day else {}),
                         **key,
                         'n_flows': int(mask.sum()),
                         **{k: v for k, v in metrics.items() if not isinstance(v, (dict, list, str))},
@@ -398,9 +471,12 @@ def evaluate_seed(
     fa_targets: Sequence[float] = DEFAULT_FA_TARGETS,
     lookback_s: float = DEFAULT_LOOKBACK_S,
     gt_windows: pd.DataFrame | None = None,
+    change_points: pd.DataFrame | None = None,
 ) -> list[dict[str, Any]]:
     """Pooled rows of `evaluate_seed_sessions`: one per rule, target and false-alert mode."""
-    return evaluate_seed_sessions(val, stream, held_out, class_names, fa_targets, lookback_s, gt_windows)[0]
+    return evaluate_seed_sessions(
+        val, stream, held_out, class_names, fa_targets, lookback_s, gt_windows, change_points
+    )[0]
 
 
 def build_scores_frame(stream: ScoredSplit, rows: Sequence[dict[str, Any]]) -> pd.DataFrame:
@@ -430,7 +506,8 @@ def summarize(per_seed: dict[int, list[dict[str, Any]]], per_session: pd.DataFra
 
     With a non-empty `per_session` table (columns seed, session_id, the key columns and metrics), each row also
     carries `<metric>_session_std`, the std across sessions of each session's seed-mean (empty with one session),
-    and `n_sessions`.
+    and `n_sessions`. When the table has a `day` column spanning two or more days, each row also carries
+    `<metric>_day_std`, the std across days of each day's mean over sessions and seeds, and `n_days`.
     """
     table = pd.DataFrame([row for rows in per_seed.values() for row in rows])
     metrics = _scalar_metrics(table, _KEY_COLUMNS)
@@ -443,7 +520,7 @@ def summarize(per_seed: dict[int, list[dict[str, Any]]], per_session: pd.DataFra
     grouped['n_seeds'] = table.groupby(list(_KEY_COLUMNS), sort=False).size()
     if per_session is not None and len(per_session):
         keys = list(_KEY_COLUMNS)
-        shared = [m for m in _scalar_metrics(per_session, [*keys, 'seed', 'session_id']) if m in metrics]
+        shared = [m for m in _scalar_metrics(per_session, [*keys, 'seed', 'session_id', 'day']) if m in metrics]
         sessions = per_session.copy()
         sessions[shared] = sessions[shared].apply(pd.to_numeric)
         seed_means = sessions.groupby([*keys, 'session_id'], sort=False)[shared].mean().reset_index()
@@ -452,6 +529,12 @@ def summarize(per_seed: dict[int, list[dict[str, Any]]], per_session: pd.DataFra
         for metric in shared:
             grouped[f'{metric}_session_std'] = session_std[metric]
         grouped['n_sessions'] = by_key.size()
+        if 'day' in sessions and sessions['day'].nunique() >= 2:
+            by_day = sessions.groupby([*keys, 'day'], sort=False)[shared].mean().reset_index().groupby(keys, sort=False)
+            day_std = by_day[shared].std()
+            for metric in shared:
+                grouped[f'{metric}_day_std'] = day_std[metric]
+            grouped['n_days'] = by_day.size()
     return grouped.reset_index()
 
 

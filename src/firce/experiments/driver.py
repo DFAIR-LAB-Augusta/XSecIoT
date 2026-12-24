@@ -296,8 +296,15 @@ def run_experiment(
         val = score_frame(runtime, split.val, preset)
         stream = score_frame(runtime, split.stream, preset)
         names = class_names_of(runtime)
+        change_points = getattr(data, 'change_points', None)
         rows, per_session[seed] = evaluate_seed_sessions(
-            val, stream, preset.held_out, names, gt_windows=split.gt_windows
+            val,
+            stream,
+            preset.held_out,
+            names,
+            gt_windows=split.gt_windows,
+            change_points=change_points if change_points is not None and len(change_points) else None,
+            session_days=getattr(data, 'session_days', None),
         )
         per_seed[seed] = rows
         fa_excluded[str(seed)] = {

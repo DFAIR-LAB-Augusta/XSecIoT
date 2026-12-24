@@ -115,6 +115,23 @@ for p in "${SELECTED[@]}"; do
   fi
 done
 
+# study_a_notes: what the manifest still lacks for the benign change-point and day-variance metrics.
+study_a_notes() {
+  local manifest="$ROOT/configs/rg3/sessions.toml"
+  [[ -f "$manifest" ]] || return 0
+  if ! grep -Eq '^[^#]*kind[[:space:]]*=[[:space:]]*"benign"' "$manifest"; then
+    echo "no benign change-point session (#213): add change_points to a capture in configs/rg3/sessions.toml"
+  fi
+  if (($(grep -E '^[[:space:]]*day[[:space:]]*=' "$manifest" | sort -u | wc -l) < 2)); then
+    echo "one capture day: slide-69 day variance needs sessions on two or more days"
+  fi
+}
+
+if [[ " ${SELECTED[*]} " == *" study-a "* ]]; then
+  mapfile -t notes < <(study_a_notes)
+  for note in "${notes[@]}"; do echo "WARNING: study-a: $note"; done
+fi
+
 SUBMITTED=()
 FAILED=""
 for i in "${!SELECTED[@]}"; do
