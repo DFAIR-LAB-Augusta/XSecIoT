@@ -15,14 +15,19 @@ Key benefits over plain dataclasses:
 
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Annotated, Any, Dict, Optional
 
-import torch
-
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 from firce.classes import CANONICAL_CLASSES
-from firce.models.torch_device import pick_device
 from firce.novelty.decision_rules import NOVELTY_RULES
 
 
@@ -126,6 +131,7 @@ class SimulationConfig(BaseModel):
         extra='forbid',
         validate_default=True,
         arbitrary_types_allowed=True,
+        populate_by_name=True,
     )
 
     model_type: ModelType
@@ -177,7 +183,15 @@ class SimulationConfig(BaseModel):
     novelty_llm_backend_type: Optional[str] = None
     novelty_llm_model_path: Optional[str] = None
 
-    device: torch.device = Field(default_factory=pick_device)
+    device_choice: Any = Field(default=None, alias='device', exclude=True)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def device(self) -> Annotated[Any, PlainSerializer(str, return_type=str)]:
+        """The resolved `torch.device`; the device smoke test runs on first use, once per process, never at construction."""
+        from firce.models.torch_device import resolve_device
+
+        return resolve_device(self.device_choice)
 
     @field_validator('threshold')
     @classmethod
@@ -284,11 +298,6 @@ class SimulationConfig(BaseModel):
             raise ValueError('ce_kwargs.significance must be in (0, 1)')
 
         return params
-
-    @field_serializer('device')
-    def _serialize_device(self, value: torch.device) -> str:
-        """Serialize `torch.device` as a simple string (e.g., 'cuda:0', 'cpu')."""
-        return str(value)
 
 
 if __name__ == '__main__':

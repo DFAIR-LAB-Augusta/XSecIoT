@@ -14,6 +14,7 @@ Functions:
 
 from __future__ import annotations
 
+import functools
 import gc
 import logging
 
@@ -74,6 +75,7 @@ def _smoke_test(device: torch.device) -> Tuple[bool, str]:
         return False, f'{type(exc).__name__}: {exc}'
 
 
+@functools.cache
 def pick_device() -> torch.device:
     """
     Select the best available device (CUDA → MPS → CPU) with smoke testing.
@@ -112,6 +114,21 @@ def pick_device() -> torch.device:
     dev = torch.device('cpu')
     _set_precision_safe()
     return dev
+
+
+def resolve_device(choice: str | torch.device | None) -> torch.device:
+    """
+    Turn a user's device choice into a `torch.device`.
+
+    Args:
+        choice: None to auto-select (cached smoke test), or an explicit device or its string form.
+
+    Returns:
+        torch.device: The explicit device, or the cached `pick_device()` result.
+    """
+    if choice is None:
+        return pick_device()
+    return choice if isinstance(choice, torch.device) else torch.device(choice)
 
 
 def _set_precision_safe() -> None:
