@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import pandas as pd
     import xgboost as xgb
 
@@ -39,3 +41,4 @@ class SimulationRuntime:
     novelty_reports: list = field(default_factory=list)
     guarded_log: list[dict[str, Any]] = field(default_factory=list)
     guarded_pending: PendingPromotion | None = None
+    stage_timer: Callable[[str, float], None] | None = None

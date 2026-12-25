@@ -98,4 +98,52 @@ def test_label_loads_select_subsets(tmp_path, in_tmp, load):
 def test_profiler_defines_no_model_or_drift_detector_of_its_own():
     tree = ast.parse(Path(edge_profile.__file__).read_text())
     classes = {node.name for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
-    assert classes == {'_Profile', '_ChunkTimes'}
+    assert classes == {'_Profile', '_ChunkTimes', '_Reservoir'}
+
+
+def _fake_chunk_stages(monkeypatch, per_chunk):
+    """Replace process_chunk with one that reports the given (stage, seconds) pairs for each chunk number."""
+
+    def fake(runtime, chunk, num):
+        for stage, seconds in per_chunk(num):
+            runtime.stage_timer(stage, seconds)
+
+    monkeypatch.setattr(edge_profile, 'process_chunk', fake)
+
+
+def test_zero_row_chunk_keeps_its_chunk_stage_seconds(tmp_path, in_tmp, monkeypatch):
+    def stages(num):
+        if num == 0:
+            return [('ingest', 0.5)]
+        return [('ingest', 0.1), ('features', 0.01), ('inference', 0.01), ('bookkeeping', 0.01)]
+
+    _fake_chunk_stages(monkeypatch, stages)
+    result = _run(tmp_path)
+
+    assert result['soak']['crashed'] is False
+    assert result['soak']['error'] is None
+    assert result['chunks_processed'] == 4
+    assert result['flows_processed'] == 3
+    assert result['stage_seconds_total']['ingest'] == pytest.approx(0.5 + 3 * 0.1)
+
+
+def test_two_second_maintenance_on_one_chunk_fails_the_p99_check(tmp_path, in_tmp, monkeypatch):
+    def stages(num):
+        rows = [('features', 0.001), ('inference', 0.001), ('bookkeeping', 0.001)] * 40
+        return [*rows, ('maintenance', 2.0)] if num == 3 else rows
+
+    _fake_chunk_stages(monkeypatch, stages)
+    result = _run(tmp_path)
+
+    assert result['checks']['p99_latency_ok'] is False
+    assert result['chunk_latency_ms']['p99'] >= 2000
+    assert result['latency_ms']['mean'] < 250
+    assert result['checks']['mean_latency_ok'] is True
+
+
+def test_report_carries_a_per_chunk_latency_distribution(tmp_path, in_tmp):
+    result = _run(tmp_path)
+    chunk_latency = result['chunk_latency_ms']
+    assert 0 < chunk_latency['mean'] <= chunk_latency['p99']
+    assert 'bookkeeping' in result['stage_seconds_total']
+    assert result['stage_seconds_total']['bookkeeping'] > 0

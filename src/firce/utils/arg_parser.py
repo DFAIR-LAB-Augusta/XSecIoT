@@ -22,9 +22,12 @@ def _guarded_holdout(value: str) -> float:
     return parsed
 
 
-def parse_sim_args() -> argparse.Namespace:
+def parse_sim_args(argv: list[str] | None = None) -> argparse.Namespace:
     """
     Parse command-line arguments for CE simulation. Includes flags to enable PCA, file logging, and debug mode.
+
+    Args:
+        argv: Arguments to parse; None reads ``sys.argv``.
 
     Returns:
         argparse.Namespace: Parsed CLI arguments including paths, model/CE config, and flags.
@@ -222,7 +225,7 @@ def parse_sim_args() -> argparse.Namespace:
         default=None,
         help='Optional LLM backend type for novelty reporting',
     )
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
 if __name__ == '__main__':

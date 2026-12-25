@@ -33,7 +33,7 @@ from fire.preprocessing import clean_data
 from fire.simulations import preprocess_chunk
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Iterator
 
     import xgboost as xgb
 
@@ -45,23 +45,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_stage_timer: Callable[[str, float], None] | None = None
-
-
-def set_stage_timer(timer: Callable[[str, float], None] | None) -> None:
-    """
-    Install (or clear with None) a callback that receives ``(stage, seconds)`` for each pipeline stage.
-
-    Stages are ingest, features, inference, drift, maintenance and reporting. With no timer installed the
-    stage spans do nothing, so simulation runs are unaffected.
-    """
-    global _stage_timer
-    _stage_timer = timer
-
 
 @contextmanager
-def _stage(name: str) -> Iterator[None]:
-    timer = _stage_timer
+def _stage(runtime: SimulationRuntime, name: str) -> Iterator[None]:
+    """Time a pipeline stage and report ``(name, seconds)`` to ``runtime.stage_timer``; a no-op when it is unset."""
+    timer = getattr(runtime, 'stage_timer', None)
     if timer is None:
         yield
         return
@@ -188,21 +176,21 @@ def process_chunk(
     """
     start_iter = time.perf_counter()
 
-    with _stage('ingest'):
+    with _stage(runtime, 'ingest'):
         clean_chunk, ground_truth = _prepare_chunk(runtime, chunk)
     _process_chunk_rows(runtime, clean_chunk, ground_truth)
 
-    with _stage('reporting'):
+    with _stage(runtime, 'reporting'):
         novelty_result = _score_chunk_novelty(runtime, clean_chunk)
         if novelty_result is not None:
             novelty_flags, x_monitor = novelty_result
             _log_novelty_counts(chunk_num, novelty_flags, ground_truth)
             _generate_novelty_reports(runtime, clean_chunk, x_monitor, novelty_flags)
 
-    with _stage('drift'):
+    with _stage(runtime, 'drift'):
         drift_detected = _detect_chunk_drift(runtime, clean_chunk)
     if drift_detected:
-        with _stage('maintenance'):
+        with _stage(runtime, 'maintenance'):
             _handle_detected_drift(runtime, chunk_num)
 
     runtime.perf_stats.iteration_times.append(time.perf_counter() - start_iter)
@@ -258,38 +246,49 @@ def _process_chunk_rows(
         ground_truth: Optional true binary labels.
     """
     for row_index in range(clean_chunk.shape[0]):
-        start = time.perf_counter()
-        raw_row = clean_chunk.iloc[row_index]
+        _process_row(runtime, clean_chunk, ground_truth, row_index)
 
-        if raw_row.isnull().all():
-            logger.warning('Row %d is empty.', row_index)
 
-        with _stage('features'):
-            x_row = _build_row_features(raw_row)
+def _process_row(
+    runtime: SimulationRuntime,
+    clean_chunk: pd.DataFrame,
+    ground_truth: pd.Series | None,
+    row_index: int,
+) -> None:
+    """Classify one row and record its outcome; the ``bookkeeping`` stage covers outcome recording and the log append."""
+    start = time.perf_counter()
+    raw_row = clean_chunk.iloc[row_index]
 
-        if x_row.empty:
-            logger.warning('Row %d is empty after preprocessing.', row_index)
+    if raw_row.isnull().all():
+        logger.warning('Row %d is empty.', row_index)
 
-        row_to_log = x_row.copy()
-        with _stage('inference'):
-            prediction = predict_row(
-                x_row,
-                DROP_COLS,
-                runtime.scaler,
-                runtime.pca,
-                runtime.config,
-                runtime.model,
-                PRED_THRESHOLD,
-            )
+    with _stage(runtime, 'features'):
+        x_row = _build_row_features(raw_row)
 
-        if runtime.config.model_type == ModelType.BINARY:
-            if prediction not in (0, 1):
-                logger.error('Row %d prediction: %r', row_index, prediction)
-        elif runtime.label_encoder is not None and prediction not in range(len(runtime.label_encoder.classes_)):
+    if x_row.empty:
+        logger.warning('Row %d is empty after preprocessing.', row_index)
+
+    row_to_log = x_row.copy()
+    with _stage(runtime, 'inference'):
+        prediction = predict_row(
+            x_row,
+            DROP_COLS,
+            runtime.scaler,
+            runtime.pca,
+            runtime.config,
+            runtime.model,
+            PRED_THRESHOLD,
+        )
+
+    if runtime.config.model_type == ModelType.BINARY:
+        if prediction not in (0, 1):
             logger.error('Row %d prediction: %r', row_index, prediction)
+    elif runtime.label_encoder is not None and prediction not in range(len(runtime.label_encoder.classes_)):
+        logger.error('Row %d prediction: %r', row_index, prediction)
 
-        logger.debug('Classified row in %.4fs', time.perf_counter() - start)
+    logger.debug('Classified row in %.4fs', time.perf_counter() - start)
 
+    with _stage(runtime, 'bookkeeping'):
         _record_prediction_outcome(
             runtime=runtime,
             row_index=row_index,
