@@ -13,6 +13,8 @@ Key benefits over plain dataclasses:
 - Easy serialization with `model_dump()` and `model_dump_json()`.
 """
 
+import re
+
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any, Dict, Optional
@@ -184,6 +186,16 @@ class SimulationConfig(BaseModel):
     novelty_llm_model_path: Optional[str] = None
 
     device_choice: Any = Field(default=None, alias='device', exclude=True)
+
+    @field_validator('device_choice')
+    @classmethod
+    def _device_choice_well_formed(cls, value: Any) -> Any:
+        """Reject a malformed device at construction; `torch` stays unimported here."""
+        if value is None or (type(value).__module__ == 'torch' and type(value).__name__ == 'device'):
+            return value
+        if isinstance(value, str) and re.fullmatch(r'cpu|mps|cuda(:\d+)?', value):
+            return value
+        raise ValueError(f"device must be None, a torch.device, or 'cpu', 'mps', 'cuda', 'cuda:<index>'; got {value!r}")
 
     @computed_field  # type: ignore[prop-decorator]
     @property
