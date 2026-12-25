@@ -20,7 +20,13 @@ from firce.drift_monitor.factory import build_monitor
 from firce.models.mlp_ce import MLP_CE
 from firce.models.mlp_ce_multiclass import MLPCEMulticlass
 from firce.novelty.llm_reporting import create_local_llm_backend
-from firce.runtime.constants import FINAL_LOG_COLUMNS, FULL_DROP_COLS, _label_column, get_unsw_rolling_columns
+from firce.runtime.constants import (
+    FINAL_LOG_COLUMNS,
+    FULL_DROP_COLS,
+    GT_LABEL_COL,
+    _label_column,
+    get_unsw_rolling_columns,
+)
 from firce.runtime.monitoring import filter_ce_kwargs
 from firce.runtime.sim_types import SimulationRuntime
 from firce.utils.circular_logger import CircularDequeLogger
@@ -219,7 +225,7 @@ def create_rolling_logger(
     Returns:
         Rolling logger instance.
     """
-    columns = get_rolling_columns(config)
+    columns = get_rolling_logger_columns(config)
 
     if config.use_circular_logger:
         logger.info('Using in-memory CircularDequeLogger.')
@@ -257,6 +263,20 @@ def get_rolling_columns(config: SimulationConfig) -> list[str]:
     return [label_col if col == 'BinLabel' else col for col in FINAL_LOG_COLUMNS if col not in drop_before_seed]
 
 
+def get_rolling_logger_columns(config: SimulationConfig) -> list[str]:
+    """
+    Get the rolling logger's full schema: the feature and label columns, plus the ground-truth column when guarded.
+
+    Args:
+        config: Simulation configuration.
+
+    Returns:
+        Rolling logger column list.
+    """
+    columns = get_rolling_columns(config)
+    return [*columns, GT_LABEL_COL] if config.guarded else columns
+
+
 def build_seed_frame(
     config: SimulationConfig,
     train_df: pd.DataFrame,
@@ -272,10 +292,15 @@ def build_seed_frame(
         Seed dataframe aligned to rolling schema.
     """
     drop_before_seed = get_seed_drop_columns()
-    rolling_cols = get_rolling_columns(config)
+    rolling_cols = get_rolling_logger_columns(config)
 
     seed_df = train_df.tail(config.max_rows).copy().drop(columns=drop_before_seed, errors='ignore')
-    return seed_df.reindex(columns=rolling_cols)
+    label_col = _label_column(config.model_type)
+    label_values = seed_df[label_col] if label_col in seed_df.columns else None
+    seed_df = seed_df.reindex(columns=rolling_cols)
+    if label_values is not None and GT_LABEL_COL in rolling_cols:
+        seed_df[GT_LABEL_COL] = label_values.reindex(seed_df.index)
+    return seed_df
 
 
 def seed_rolling_logger(

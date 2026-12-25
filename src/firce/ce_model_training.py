@@ -45,6 +45,7 @@ from torch.utils.data import DataLoader, Subset, TensorDataset
 from firce.classes import derive_mc_label
 from firce.models.feedforward_binary import FeedForwardBinary
 from firce.models.feedforward_multiclass import FeedForwardMulticlass
+from firce.runtime.constants import GT_LABEL_COL
 from firce.utils.config import ModelVariant, SimulationConfig
 from firce.utils.perf_stats import PerformanceStats
 from fire.preprocessing import clean_data
@@ -64,6 +65,7 @@ CE_DROP_COLS: List[str] = [
     'protocol',
     'timestamp',
     'Label',
+    GT_LABEL_COL,
 ]
 FINAL_LOG_COLUMNS: List[str] = [
     'src_ip',

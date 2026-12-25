@@ -22,6 +22,7 @@ from firce.novelty.template_report import TemplateReportBackend, generate_templa
 from firce.runtime.constants import (
     DROP_COLS,
     FULL_DROP_COLS,
+    GT_LABEL_COL,
     PRED_THRESHOLD,
     ROLLING_COLS,
     _label_column,
@@ -340,6 +341,7 @@ def _record_prediction_outcome(
     if runtime.config.model_type == ModelType.BINARY:
         row_to_log['BinLabel'] = prediction
         logger.debug('Row %d prediction: %r', row_index, prediction)
+        _store_true_label(runtime, row_to_log, ground_truth, row_index)
 
         if ground_truth is not None:
             true_value = ground_truth.iloc[row_index]
@@ -367,6 +369,7 @@ def _record_prediction_outcome(
         )
         row_to_log['MC_Label'] = label
         logger.debug('Row %d prediction: %r', row_index, label)
+        _store_true_label(runtime, row_to_log, ground_truth, row_index)
 
         if ground_truth is not None:
             true_value = ground_truth.iloc[row_index]
@@ -386,6 +389,17 @@ def _record_prediction_outcome(
                     true_value,
                 )
                 logger.debug('Row %d details: %s', row_index, raw_row.to_json())
+
+
+def _store_true_label(
+    runtime: SimulationRuntime,
+    row_to_log: pd.DataFrame,
+    ground_truth: pd.Series | None,
+    row_index: int,
+) -> None:
+    """Add the row's true label (NaN when the stream carries none) for guarded scoring; a no-op unguarded."""
+    if runtime.config.guarded:
+        row_to_log[GT_LABEL_COL] = np.nan if ground_truth is None else ground_truth.iloc[row_index]
 
 
 def _append_row_to_rolling_log(
@@ -422,6 +436,8 @@ def _append_unsw_row(
         AssertionError: If logger schema does not match expected schema.
     """
     allowed = get_unsw_rolling_columns(runtime.config.model_type)
+    if runtime.config.guarded:
+        allowed = [*allowed, GT_LABEL_COL]
     label_col = _label_column(runtime.config.model_type)
     logger_obj = runtime.rolling
 

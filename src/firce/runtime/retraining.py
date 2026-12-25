@@ -12,7 +12,7 @@ from firce.ce_model_training import train_ce_binary, train_ce_multiclass
 from firce.models.feedforward_binary import FeedForwardBinary
 from firce.models.feedforward_multiclass import FeedForwardMulticlass
 from firce.runtime.bootstrap import SimulationRuntime
-from firce.runtime.constants import FULL_DROP_COLS, _label_column
+from firce.runtime.constants import FULL_DROP_COLS, GT_LABEL_COL, _label_column
 from firce.runtime.guarded import apply_guarded_policy, install_artifacts, split_holdout
 from firce.utils.circular_logger import CircularDequeLogger
 from firce.utils.config import ModelType
@@ -48,8 +48,8 @@ def retrain_runtime(runtime: SimulationRuntime) -> None:
 
     if df_holdout is None:
         install_artifacts(runtime, candidate)
-    else:
-        apply_guarded_policy(runtime, candidate, df_holdout)
+    elif not apply_guarded_policy(runtime, candidate, df_holdout):
+        return
 
     _fit_monitor_on_retrained_data(runtime, df_log)
 
@@ -65,6 +65,7 @@ def _train_candidate(runtime: SimulationRuntime, df_fit: pd.DataFrame) -> Path:
     Returns:
         Directory containing the trained artifacts.
     """
+    df_fit = df_fit.drop(columns=[GT_LABEL_COL], errors='ignore')
     if runtime.config.model_type == ModelType.BINARY:
         return train_ce_binary(
             runtime.config,
@@ -153,7 +154,7 @@ def _prune_unsw_retraining_frame(df_log: pd.DataFrame) -> pd.DataFrame:
         'fwd_iat_tot',
         'bwd_iat_tot',
     ]
-    to_drop = set(df_log.columns) - set(ce_columns) - {'Label', 'BinLabel', 'MC_Label', 'Attack'}
+    to_drop = set(df_log.columns) - set(ce_columns) - {'Label', 'BinLabel', 'MC_Label', 'Attack', GT_LABEL_COL}
     return df_log.drop(columns=list(to_drop))
 
 
@@ -211,7 +212,7 @@ def _fit_monitor_on_retrained_data(
         runtime: Mutable simulation runtime.
         df_log: Retraining dataframe.
     """
-    clean_df = clean_data(df_log, runtime.config.is_unsw)
+    clean_df = clean_data(df_log.drop(columns=[GT_LABEL_COL], errors='ignore'), runtime.config.is_unsw)
     x_df = preprocess_chunk(clean_df, FULL_DROP_COLS).select_dtypes(include=['number'])
 
     with warnings.catch_warnings():

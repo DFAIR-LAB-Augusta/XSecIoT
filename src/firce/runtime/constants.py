@@ -6,6 +6,8 @@ def _label_column(model_type: ModelType) -> str:
     return 'BinLabel' if model_type == ModelType.BINARY else 'MC_Label'
 
 
+GT_LABEL_COL: str = '_ground_truth_label'
+"""Rolling-log column holding the true label; read only by guarded scoring, never a feature."""
 PRED_THRESHOLD: float = 0.5
 DROP_COLS: list[str] = [
     'Label',
@@ -18,7 +20,16 @@ DROP_COLS: list[str] = [
     'time_diff_seconds',
     'Attack',
 ]
-CE_EXTRA_DROP: list[str] = ['device_id', 'session_id', 'src_port', 'dst_port', 'protocol', 'timestamp', 'BinLabel']
+CE_EXTRA_DROP: list[str] = [
+    'device_id',
+    'session_id',
+    'src_port',
+    'dst_port',
+    'protocol',
+    'timestamp',
+    'BinLabel',
+    GT_LABEL_COL,
+]
 FULL_DROP_COLS: list[str] = DROP_COLS + CE_EXTRA_DROP
 FINAL_LOG_COLUMNS: list[str] = [
     'src_ip',

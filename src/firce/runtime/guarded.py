@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
 import warnings
 
+from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -12,18 +14,22 @@ import torch
 
 from sklearn.metrics import f1_score
 
-from firce.runtime.constants import FULL_DROP_COLS, _label_column
+from firce.runtime.constants import FULL_DROP_COLS, GT_LABEL_COL
 from firce.utils.config import ModelType, ModelVariant
 from fire.preprocessing import clean_data
 from fire.simulations import preprocess_chunk
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from firce.runtime.sim_types import SimulationRuntime
 
 logger = logging.getLogger(__name__)
 
 Artifacts = tuple[Any, Any, Any, Any]
 NOT_EVALUATED = 'not evaluated'
+LABEL_SOURCE = 'buffer_ground_truth'
+STAT_LABELS = {'promote': 'Promotions', 'defer': 'Deferrals', 'rollback': 'Rollbacks', 'keep': 'Keeps'}
 
 
 @dataclass
@@ -61,19 +67,29 @@ def current_artifacts(runtime: SimulationRuntime) -> Artifacts:
     return runtime.scaler, runtime.pca, runtime.model, runtime.label_encoder
 
 
-def apply_guarded_policy(runtime: SimulationRuntime, candidate: Artifacts, df_holdout: pd.DataFrame) -> None:
+def apply_guarded_policy(runtime: SimulationRuntime, candidate: Artifacts, df_holdout: pd.DataFrame) -> bool:
     """
     Decide whether a retrained candidate replaces the incumbent, and check the last promotion for rollback.
 
     The held-out tail doubles as the validation slice for the previous promotion: when that promotion scores below
-    its predecessor on this slice, the predecessor is restored before the candidate is weighed.
+    its predecessor on this slice, the predecessor is restored before the candidate is weighed. Both models are
+    scored against the slice's ground-truth column, never against the labels the running model logged.
 
     Args:
         runtime: Mutable simulation runtime.
         candidate: Scaler, PCA, model and label encoder trained on the fit part of the retrain frame.
         df_holdout: Newest slice of the retrain frame, not seen by the candidate.
+
+    Returns:
+        True when the runtime's artifacts changed (a promotion or a rollback), so the drift monitor must be refit.
     """
-    _check_rollback(runtime, df_holdout)
+    defer_reason = _holdout_defer_reason(df_holdout)
+    if defer_reason is not None:
+        _record(runtime, {'decision': 'defer', 'reason': defer_reason, 'label_source': LABEL_SOURCE})
+        return False
+    df_holdout = df_holdout.dropna(subset=[GT_LABEL_COL])
+
+    changed = _check_rollback(runtime, df_holdout)
 
     incumbent = current_artifacts(runtime)
     incumbent_f1 = score_macro_f1(runtime, incumbent, df_holdout)
@@ -84,19 +100,53 @@ def apply_guarded_policy(runtime: SimulationRuntime, candidate: Artifacts, df_ho
         'candidate_f1': candidate_f1,
         'incumbent_f1': incumbent_f1,
         'delta': runtime.config.guarded_delta,
+        'label_source': LABEL_SOURCE,
     }
     if promote:
         entry['rollback'] = NOT_EVALUATED
         install_artifacts(runtime, candidate)
         runtime.guarded_pending = PendingPromotion(predecessor=incumbent, promoted=candidate, entry=entry)
     _record(runtime, entry)
+    return changed or promote
 
 
-def _check_rollback(runtime: SimulationRuntime, df_holdout: pd.DataFrame) -> None:
-    """Score the pending promotion against its predecessor on this slice and restore the predecessor on regression."""
+def report_guarded_decisions(guarded_log: list[dict[str, Any]], path: Path) -> None:
+    """
+    Persist the run's guarded decisions and emit their counts as overall-stats lines.
+
+    Writes the decisions as JSON to `path` and logs one `[==OVERALL SIM STATS==]` line per decision kind.
+
+    Args:
+        guarded_log: The runtime's decision entries.
+        path: Output file, named per run so parallel runs sharing a directory do not overwrite each other.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(guarded_log, indent=2, default=str))
+    counts = Counter(entry['decision'] for entry in guarded_log)
+    for decision, label in STAT_LABELS.items():
+        logger.info('[==OVERALL SIM STATS==] Guarded %s: %d', label, counts[decision])
+    logger.info('Guarded decisions written to %s', path)
+
+
+def _holdout_defer_reason(df_holdout: pd.DataFrame) -> str | None:
+    """Return why the slice cannot validate anything, or None when it can."""
+    if df_holdout.empty:
+        return 'empty holdout'
+    if GT_LABEL_COL not in df_holdout.columns or df_holdout[GT_LABEL_COL].isna().all():
+        return 'no ground truth'
+    return None
+
+
+def _check_rollback(runtime: SimulationRuntime, df_holdout: pd.DataFrame) -> bool:
+    """
+    Score the pending promotion against its predecessor on this slice and restore the predecessor on regression.
+
+    Returns:
+        True when the predecessor was restored.
+    """
     pending = runtime.guarded_pending
     if pending is None:
-        return
+        return False
     runtime.guarded_pending = None
     promoted_f1 = score_macro_f1(runtime, pending.promoted, df_holdout)
     predecessor_f1 = score_macro_f1(runtime, pending.predecessor, df_holdout)
@@ -108,22 +158,35 @@ def _check_rollback(runtime: SimulationRuntime, df_holdout: pd.DataFrame) -> Non
         runtime,
         {
             'decision': 'rollback' if rolled_back else 'keep',
-            'candidate_f1': promoted_f1,
-            'incumbent_f1': predecessor_f1,
+            'promoted_f1': promoted_f1,
+            'predecessor_f1': predecessor_f1,
+            'label_source': LABEL_SOURCE,
         },
     )
+    return rolled_back
 
 
 def _record(runtime: SimulationRuntime, entry: dict[str, Any]) -> None:
-    """Append a decision to the runtime log and emit it."""
+    """Append a decision to the runtime log and emit it, formatted by decision."""
     runtime.guarded_log.append(entry)
-    logger.info(
-        'Guarded maintenance: %s (candidate macro-F1 %.4f, incumbent macro-F1 %.4f, rollback: %s)',
-        entry['decision'],
-        entry['candidate_f1'],
-        entry['incumbent_f1'],
-        entry.get('rollback', 'n/a'),
-    )
+    decision = entry['decision']
+    if 'reason' in entry:
+        logger.info('Guarded maintenance: %s (%s)', decision, entry['reason'])
+    elif decision in ('rollback', 'keep'):
+        logger.info(
+            'Guarded maintenance: %s (promoted macro-F1 %.4f, predecessor macro-F1 %.4f)',
+            decision,
+            entry['promoted_f1'],
+            entry['predecessor_f1'],
+        )
+    else:
+        logger.info(
+            'Guarded maintenance: %s (candidate macro-F1 %.4f, incumbent macro-F1 %.4f, rollback: %s)',
+            decision,
+            entry['candidate_f1'],
+            entry['incumbent_f1'],
+            entry.get('rollback', 'n/a'),
+        )
 
 
 def score_macro_f1(runtime: SimulationRuntime, artifacts: Artifacts, df: pd.DataFrame) -> float:
@@ -133,15 +196,17 @@ def score_macro_f1(runtime: SimulationRuntime, artifacts: Artifacts, df: pd.Data
     Args:
         runtime: Runtime supplying the configuration.
         artifacts: Scaler, PCA, model and label encoder to score.
-        df: Labelled frame in the retrain-buffer format.
+        df: Frame in the retrain-buffer format with a ground-truth column and no missing ground truth.
 
     Returns:
-        Macro-F1 of the predictions against the frame's labels.
+        Macro-F1 of the predictions against the frame's ground-truth labels.
     """
     scaler, pca, model, label_encoder = artifacts
     config = runtime.config
     clean_df = clean_data(df, config.is_unsw)
-    y_true = clean_df[_label_column(config.model_type)].to_numpy()
+    y_true = clean_df[GT_LABEL_COL].to_numpy()
+    if config.model_type == ModelType.BINARY:
+        y_true = y_true.astype(int)
     x_df = preprocess_chunk(clean_df, FULL_DROP_COLS).select_dtypes(include=['number'])
     if hasattr(scaler, 'feature_names_in_'):
         x_df = x_df.reindex(columns=list(scaler.feature_names_in_))
