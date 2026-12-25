@@ -17,6 +17,7 @@ from firce.experiments.scoring import build_runtime, score_frame
 from firce.experiments.split import split_device_time_blocks
 from firce.experiments.study_a import build_scores_frame, evaluate_seed_sessions, make_run_id, write_results
 from firce.experiments.study_bc import (
+    build_llm_arms,
     explain_stream,
     run_llm_arms,
     run_study_c,
@@ -76,27 +77,6 @@ def _feature_names(runtime: SimulationRuntime, n_features: int) -> list[str]:
     if names is not None and len(names) == n_features:
         return [str(n) for n in names]
     return [f'f{i}' for i in range(n_features)]
-
-
-def build_llm_arms(models: Sequence[str], strategies: Sequence[str]) -> list[dict[str, Any]]:
-    """One arm per manifest model and prompt strategy, named '<model>:<strategy>' and carrying the pinned checkpoint."""
-    from firce.novelty.llm_models import get_model
-
-    arms = []
-    for name in models:
-        entry = get_model(name)
-        arms.extend(
-            {
-                'arm': f'{name}:{strategy}',
-                'model': name,
-                'hub_id': entry.hub_id,
-                'revision': entry.revision,
-                'dtype': entry.dtype,
-                'strategy': strategy,
-            }
-            for strategy in strategies
-        )
-    return arms
 
 
 def load_manifest_backend(name: str) -> Any:

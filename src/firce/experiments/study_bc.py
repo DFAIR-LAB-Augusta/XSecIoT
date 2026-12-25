@@ -267,8 +267,6 @@ def run_study_c(
     Returns:
         One dict per explanation with `template_report` and `llm_report` (None without a backend).
     """
-    from firce.novelty.llm_reporting import generate_report
-
     records = []
     for explanation, context in zip(explanations, contexts, strict=True):
         start = time.perf_counter()
@@ -282,7 +280,7 @@ def run_study_c(
         records.append({
             'predicted_class': explanation['predicted_class'],
             'template_report': template_report,
-            'llm_report': generate_report(llm_backend, explanation, context) if llm_backend is not None else None,
+            'llm_report': llm_backend.report(explanation, context) if llm_backend is not None else None,
         })
     return records
 
@@ -413,13 +411,44 @@ def _cost_summary(reports: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return summary
 
 
+def arm_name(model: str, strategy: str) -> str:
+    """Name the arm of a manifest model and prompt strategy; `arm_model` inverts it."""
+    return f'{model}:{strategy}'
+
+
+def arm_model(arm: str) -> str:
+    """Return the manifest model name of an arm named by `arm_name`."""
+    return arm.split(':', 1)[0]
+
+
+def build_llm_arms(models: Sequence[str], strategies: Sequence[str]) -> list[dict[str, Any]]:
+    """One arm per manifest model and prompt strategy, named by `arm_name` and carrying the pinned checkpoint."""
+    from firce.novelty.llm_models import get_model
+
+    arms = []
+    for name in models:
+        entry = get_model(name)
+        arms.extend(
+            {
+                'arm': arm_name(name, strategy),
+                'model': name,
+                'hub_id': entry.hub_id,
+                'revision': entry.revision,
+                'dtype': entry.dtype,
+                'strategy': strategy,
+            }
+            for strategy in strategies
+        )
+    return arms
+
+
 def _model_consistency(scored: Sequence[dict[str, Any]]) -> dict[str, float | None]:
-    """Per model, the mean over records of `score_consistency` across that model's strategies (arm '<model>__<strategy>')."""
+    """Per model, the mean over records of `score_consistency` across that model's strategies (arm '<model>:<strategy>')."""
     by_model: dict[str, list[float | None]] = {}
     for s in scored:
         per_model: dict[str, list[Any]] = {}
         for arm, claims in (s.get('claims') or {}).items():
-            per_model.setdefault(arm.split('__', 1)[0], []).append(claims)
+            per_model.setdefault(arm_model(arm), []).append(claims)
         for model, group in per_model.items():
             by_model.setdefault(model, []).append(score_consistency(group))
     return {model: _mean_or_none(values) for model, values in by_model.items()}

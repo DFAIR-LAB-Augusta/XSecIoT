@@ -76,8 +76,8 @@ class _Stream:
 def _records() -> list[dict]:
     def llm(a: str, b: str) -> dict:
         return {
-            'm1__cot': _report('Slowloris', f'nearest class: {a}. device cam'),
-            'm1__plain': _report('UDP_Flood', f'nearest class: {b}. device cam'),
+            'm1:cot': _report('Slowloris', f'nearest class: {a}. device cam'),
+            'm1:plain': _report('UDP_Flood', f'nearest class: {b}. device cam'),
         }
 
     template = _report('Slowloris', 'nearest class: Slowloris. device cam')
@@ -92,12 +92,12 @@ def test_summary_and_aggregate() -> None:
     scored = score_study_c_records(records, [0, 1], _Stream(), None, VOCAB, [])
     summary = summarize_study_c(scored)
     assert summary['template']['naming_rate'] == 1.0
-    assert summary['llm']['m1__cot']['naming_rate'] == 1.0
-    assert summary['llm']['m1__plain']['naming_rate'] == 0.5
+    assert summary['llm']['m1:cot']['naming_rate'] == 1.0
+    assert summary['llm']['m1:plain']['naming_rate'] == 0.5
     assert summary['consistency'] == {'m1': pytest.approx((1.0 + 2 / 3) / 2)}
     runs = [{'seed': 1, 'summary': summary, 'config': {}}, {'seed': 2, 'summary': summary, 'config': {}}]
     comparison = aggregate(runs)
-    naming = comparison['arms']['m1__plain']['metrics']['naming_rate']
+    naming = comparison['arms']['m1:plain']['metrics']['naming_rate']
     assert (naming['mean'], naming['std'], naming['min'], naming['max']) == (0.5, 0.0, 0.5, 0.5)
     cons = comparison['consistency']['m1']
     assert cons['mean'] == pytest.approx((1.0 + 2 / 3) / 2)

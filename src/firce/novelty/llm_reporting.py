@@ -38,6 +38,10 @@ class LocalLLMBackend(Protocol):
         """Generate text continuing from `prompt`, returning only the newly generated text."""
         ...
 
+    def report(self, xai_result: dict, novelty_context: dict, **kwargs: Any) -> dict:
+        """Return a report dict with 'summary', 'suggested_label' and 'raw_output'."""
+        ...
+
 
 class TransformersLocalBackend:
     """
@@ -101,6 +105,18 @@ class TransformersLocalBackend:
         )
         generated_ids = output_ids[0][inputs['input_ids'].shape[1] :]
         return self.tokenizer.decode(generated_ids, skip_special_tokens=True)
+
+    def report(
+        self,
+        xai_result: dict,
+        novelty_context: dict,
+        max_new_tokens: int = 128,
+        top_k: int = 5,
+        strategy: str = 'zero_shot',
+    ) -> dict:
+        """Build the constrained prompt for `strategy`, generate, and parse the output."""
+        prompt = build_report_prompt(xai_result, novelty_context, top_k=top_k, strategy=strategy)
+        return parse_report_output(self.generate(prompt, max_new_tokens=max_new_tokens))
 
 
 _BACKEND_TYPES = ('transformers', 'template')
@@ -301,9 +317,7 @@ def generate_report(
     Returns:
         Dict with keys 'summary', 'suggested_label' (str or None), 'raw_output' (str).
     """
-    prompt = build_report_prompt(xai_result, novelty_context, top_k=top_k)
-    raw_output = backend.generate(prompt, max_new_tokens=max_new_tokens)
-    return parse_report_output(raw_output)
+    return backend.report(xai_result, novelty_context, max_new_tokens=max_new_tokens, top_k=top_k)
 
 
 class _StructuredReportSchema(BaseModel):

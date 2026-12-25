@@ -200,3 +200,70 @@ def test_d3_driver_scores_reports_without_timing(run_dir):
     assert summary['template']['timing'] is None
     assert sum(summary['template']['cls'].values()) == len(rows)
     assert summary['template']['novelty_call_accuracy'] is not None
+
+
+def _in_process_args(run_dir, out_name):
+    import dataclasses
+
+    from firce.experiments.presets import PRESETS
+
+    tmp, _, _ = run_dir
+    preset = dataclasses.replace(PRESETS['dfair'], path=tmp / 'flows.csv', protected_root=None)
+    return preset, tmp / out_name
+
+
+def test_run_experiment_template_backend_populates_llm_report(run_dir):
+    from firce.experiments.driver import run_experiment
+
+    preset, out = _in_process_args(run_dir, 'out_template')
+    path = run_experiment(
+        preset,
+        [0],
+        out,
+        model_variant='knn',
+        study_b=True,
+        study_c=True,
+        study_b_samples=3,
+        llm_backend_type='template',
+    )
+    rows = [json.loads(line) for line in (path / 'seed_0' / 'study_c.jsonl').read_text().splitlines()]
+    assert rows
+    assert all(row['llm_report']['summary'] for row in rows)
+
+
+def test_run_experiment_two_strategies_reports_model_consistency(run_dir, monkeypatch):
+    from firce.experiments.driver import run_experiment
+
+    class Backend:
+        tokenizer = None
+        model = None
+
+        def generate(self, prompt, max_new_tokens=128):
+            answer = {
+                'summary': 'Odd flow.',
+                'suggested_label': 'odd',
+                'nearest_class': 'Benign',
+                'novelty_call': 'known',
+            }
+            return json.dumps(answer)
+
+    monkeypatch.setattr(
+        'firce.novelty.llm_models.get_model',
+        lambda name: type('Entry', (), {'hub_id': 'x', 'revision': '', 'dtype': 'f'})(),
+    )
+    preset, out = _in_process_args(run_dir, 'out_consistency')
+    path = run_experiment(
+        preset,
+        [0],
+        out,
+        model_variant='knn',
+        study_b=True,
+        study_c=True,
+        study_b_samples=3,
+        llm_models=['m1'],
+        llm_strategies=['zero_shot', 'cot'],
+        llm_loader=lambda name: Backend(),
+    )
+    summary = json.loads((path / 'seed_0' / 'study_c_summary.json').read_text())
+    assert set(summary['llm']) == {'m1:zero_shot', 'm1:cot'}
+    assert summary['consistency']['m1'] is not None
