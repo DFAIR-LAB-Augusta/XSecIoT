@@ -479,6 +479,11 @@ def evaluate_seed(
     )[0]
 
 
+def flag_column(rule: str, target: float, mode: str) -> str:
+    """Name of the per-flow flag column for a rule, false-alert target and false-alert mode."""
+    return f'flag_{rule}_{target}_{mode}'
+
+
 def build_scores_frame(stream: ScoredSplit, rows: Sequence[dict[str, Any]]) -> pd.DataFrame:
     """Per-flow stream rows with a `flag_<rule>_<target>_<fa_mode>` column for each row of `evaluate_seed`."""
     frame = pd.DataFrame({
@@ -490,7 +495,7 @@ def build_scores_frame(stream: ScoredSplit, rows: Sequence[dict[str, Any]]) -> p
     })
     for row in rows:
         flags = apply_novelty_rule(row['rule'], stream.probas, stream.p_values, row['tau'], row['alpha'])
-        frame[f'flag_{row["rule"]}_{row["target_fa"]}_{row["fa_mode"]}'] = flags
+        frame[flag_column(row['rule'], row['target_fa'], row['fa_mode'])] = flags
     return frame
 
 

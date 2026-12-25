@@ -9,7 +9,7 @@ import sys
 
 from pathlib import Path
 
-from firce.experiments.driver import run_experiment
+from firce.experiments.driver import ExperimentOptions, run_experiment
 from firce.experiments.presets import PRESETS
 
 
@@ -65,10 +65,7 @@ def main(argv: list[str] | None = None) -> None:
     preset = PRESETS[args.preset]
     if args.dataPath is not None:
         preset = dataclasses.replace(preset, path=str(args.dataPath.resolve()))
-    run_dir = run_experiment(
-        preset,
-        args.seeds,
-        args.out,
+    options = ExperimentOptions(
         held_out=args.heldOut,
         model_variant=args.modelVariant,
         ce_type=args.ceType,
@@ -77,13 +74,14 @@ def main(argv: list[str] | None = None) -> None:
         study_c=args.studyC,
         study_b_samples=args.studyBSamples,
         study_b_explainer=args.studyBExplainer,
-        study_b_noise_scales=args.studyBNoiseScales,
+        study_b_noise_scales=tuple(args.studyBNoiseScales),
         llm_backend_type=args.noveltyLlmBackendType,
         llm_model_path=args.noveltyLlmModelPath,
-        llm_models=args.noveltyLlmModels,
-        llm_strategies=args.noveltyPromptStrategies or ['zero_shot'],
+        llm_models=tuple(args.noveltyLlmModels),
+        llm_strategies=tuple(args.noveltyPromptStrategies or ['zero_shot']),
         run_id=args.runId,
     )
+    run_dir = run_experiment(preset, args.seeds, args.out, options)
     config = json.loads((run_dir / 'config.json').read_text())
     if config.get('provisional'):
         print(

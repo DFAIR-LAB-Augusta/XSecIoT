@@ -213,18 +213,16 @@ def _in_process_args(run_dir, out_name):
 
 
 def test_run_experiment_template_backend_populates_llm_report(run_dir):
-    from firce.experiments.driver import run_experiment
+    from firce.experiments.driver import ExperimentOptions, run_experiment
 
     preset, out = _in_process_args(run_dir, 'out_template')
     path = run_experiment(
         preset,
         [0],
         out,
-        model_variant='knn',
-        study_b=True,
-        study_c=True,
-        study_b_samples=3,
-        llm_backend_type='template',
+        ExperimentOptions(
+            model_variant='knn', study_b=True, study_c=True, study_b_samples=3, llm_backend_type='template'
+        ),
     )
     rows = [json.loads(line) for line in (path / 'seed_0' / 'study_c.jsonl').read_text().splitlines()]
     assert rows
@@ -232,7 +230,7 @@ def test_run_experiment_template_backend_populates_llm_report(run_dir):
 
 
 def test_run_experiment_two_strategies_reports_model_consistency(run_dir, monkeypatch):
-    from firce.experiments.driver import run_experiment
+    from firce.experiments.driver import ExperimentOptions, run_experiment
 
     class Backend:
         tokenizer = None
@@ -256,14 +254,37 @@ def test_run_experiment_two_strategies_reports_model_consistency(run_dir, monkey
         preset,
         [0],
         out,
-        model_variant='knn',
-        study_b=True,
-        study_c=True,
-        study_b_samples=3,
-        llm_models=['m1'],
-        llm_strategies=['zero_shot', 'cot'],
-        llm_loader=lambda name: Backend(),
+        ExperimentOptions(
+            model_variant='knn',
+            study_b=True,
+            study_c=True,
+            study_b_samples=3,
+            llm_models=['m1'],
+            llm_strategies=['zero_shot', 'cot'],
+            llm_loader=lambda name: Backend(),
+        ),
     )
     summary = json.loads((path / 'seed_0' / 'study_c_summary.json').read_text())
     assert set(summary['llm']) == {'m1:zero_shot', 'm1:cot'}
     assert summary['consistency']['m1'] is not None
+
+
+def test_train_noise_reference_caps_a_large_train_split_at_5000_rows(monkeypatch):
+    from firce.experiments import driver
+
+    seen = []
+
+    def fake_score_frame(runtime, frame, preset):
+        seen.append(frame)
+        return type('Scored', (), {'features': frame[FEATURES].to_numpy()})()
+
+    monkeypatch.setattr(driver, 'score_frame', fake_score_frame)
+    rng = np.random.default_rng(0)
+    train = pd.DataFrame(rng.random((6000, len(FEATURES))), columns=FEATURES).assign(provenance='supported')
+    first = driver._train_noise_reference(None, train, None, seed=3)
+    again = driver._train_noise_reference(None, train, None, seed=3)
+    assert first.shape == (driver.NOISE_REFERENCE_MAX_ROWS, len(FEATURES))
+    assert 'provenance' not in seen[0].columns
+    assert np.array_equal(first, again)
+    small = driver._train_noise_reference(None, train.iloc[:100], None, seed=3)
+    assert small.shape[0] == 100

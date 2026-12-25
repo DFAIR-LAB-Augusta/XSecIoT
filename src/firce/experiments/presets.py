@@ -11,10 +11,21 @@ from firce.classes import DEFAULT_HELD_OUT
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    import pandas as pd
+
     from firce.experiments.split import SplitResult
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 RG3_TIMESTAMP_FORMAT = '%Y-%m-%d %H:%M:%S.%f'
+
+
+@dataclass(frozen=True)
+class LoadedDataset:
+    """What a preset loader returns: the data its splitter and describe hooks take, plus change points and session days."""
+
+    data: Any
+    change_points: pd.DataFrame | None = None
+    session_days: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -27,7 +38,7 @@ class DatasetPreset:
     held_out: tuple[str, ...]
     timestamp_format: str
     device_column: str
-    loader: Callable[[DatasetPreset], Any] | None = None
+    loader: Callable[[DatasetPreset], LoadedDataset] | None = None
     splitter: Callable[[Any, DatasetPreset, int], SplitResult] | None = None
     describe: Callable[[Any], dict[str, Any]] | None = None
     protected_root: Callable[[DatasetPreset], Path] | None = None
@@ -38,10 +49,11 @@ class DatasetPreset:
         return REPO_ROOT / self.path
 
 
-def _rg3_loader(preset: DatasetPreset) -> Any:
+def _rg3_loader(preset: DatasetPreset) -> LoadedDataset:
     from firce.experiments.rg3 import load_rg3_preset
 
-    return load_rg3_preset(preset)
+    loaded = load_rg3_preset(preset)
+    return LoadedDataset(data=loaded, change_points=loaded.change_points, session_days=loaded.session_days)
 
 
 def _rg3_splitter(data: Any, preset: DatasetPreset, seed: int) -> SplitResult:
