@@ -2,7 +2,7 @@ import sys
 
 import pytest
 
-from firce.cli import _build_config_from_args
+from firce.cli import build_config_from_args
 from firce.utils.arg_parser import parse_sim_args
 
 
@@ -10,7 +10,7 @@ def _config(monkeypatch, tmp_path, *extra):
     dummy = tmp_path / 'dummy.csv'
     dummy.write_text('a\n1\n')
     monkeypatch.setattr(sys, 'argv', ['firce', str(dummy), str(dummy), *extra])
-    return _build_config_from_args(parse_sim_args())
+    return build_config_from_args(parse_sim_args())
 
 
 def test_guarded_flags_reach_config(monkeypatch, tmp_path):

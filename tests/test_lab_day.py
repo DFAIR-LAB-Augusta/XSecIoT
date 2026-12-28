@@ -188,12 +188,12 @@ def test_guarded_sweep_is_the_d2_grid_with_guarded_flag(tmp_path):
     for token in ['--array=0-14%3', '--gres=gpu:1', '--cpus-per-task=10', '--mem=64G']:
         assert token in tokens
     job = (LAB_DAY.parent / 'job.sbatch').read_text()
-    block = job.split('  guarded-sweep)\n', 1)[1].split(';;', 1)[0]
+    block = job.split('  d2-sweep|guarded-sweep)\n', 1)[1].split(';;', 1)[0]
     assert 'D2_SOURCES[$((TASK / ${#SEEDS[@]}))]' in block
     assert 'SEEDS[$((TASK % ${#SEEDS[@]}))]' in block
     assert 'WORKDIR="datasets/RG3_derived/sim_runs/$PROFILE-$RUN_PREFIX/' in block
-    assert '--guarded' in block
-    assert 'd2-sweep' not in block
+    assert '[[ "$PROFILE" == guarded-sweep ]] && GUARDED_ARGS=(--guarded)' in block
+    assert '${GUARDED_ARGS[@]+"${GUARDED_ARGS[@]}"}' in block
 
 
 def test_study_a_day_count_ignores_quoting(tmp_path):

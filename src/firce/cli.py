@@ -96,9 +96,6 @@ def build_config_from_args(args) -> SimulationConfig:
     )
 
 
-_build_config_from_args = build_config_from_args
-
-
 def _run_pipeline(config: SimulationConfig) -> None:
     """
     Run the selected pipeline.

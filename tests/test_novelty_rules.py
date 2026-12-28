@@ -6,7 +6,7 @@ import torch
 
 from pydantic import ValidationError
 
-from firce.cli import _build_config_from_args
+from firce.cli import build_config_from_args
 from firce.novelty.decision_rules import NOVELTY_RULES, apply_novelty_rule, is_novel, normalized_entropy
 from firce.utils.arg_parser import parse_sim_args
 from firce.utils.config import CEType, ModelType, ModelVariant, SimulationConfig
@@ -66,9 +66,9 @@ def test_novelty_rule_cli_flag_lands_on_config(monkeypatch, tmp_path):
     data = tmp_path / 'data.csv'
     data.write_text('a\n1\n')
     monkeypatch.setattr(sys, 'argv', ['prog', str(data), str(data), '--noveltyRule', 'conformal'])
-    assert _build_config_from_args(parse_sim_args()).novelty_rule == 'conformal'
+    assert build_config_from_args(parse_sim_args()).novelty_rule == 'conformal'
     monkeypatch.setattr(sys, 'argv', ['prog', str(data), str(data)])
-    assert _build_config_from_args(parse_sim_args()).novelty_rule == 'combined'
+    assert build_config_from_args(parse_sim_args()).novelty_rule == 'combined'
 
 
 def test_novelty_rule_invalid_name_fails_config_validation(tmp_path):
@@ -112,7 +112,7 @@ def test_novelty_rule_cli_accepts_new_rules(monkeypatch, tmp_path, rule):
     data = tmp_path / 'data.csv'
     data.write_text('a\n1\n')
     monkeypatch.setattr(sys, 'argv', ['prog', str(data), str(data), '--noveltyRule', rule])
-    assert _build_config_from_args(parse_sim_args()).novelty_rule == rule
+    assert build_config_from_args(parse_sim_args()).novelty_rule == rule
 
 
 def test_novelty_rules_is_the_utils_names_constant():
