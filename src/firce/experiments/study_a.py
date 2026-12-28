@@ -262,6 +262,14 @@ def _median(values: list[float]) -> float | None:
     return float(np.median(values)) if values else None
 
 
+def _count_class(by_class: dict[str, dict[str, int]], session: dict[str, Any], detected: bool) -> None:
+    if 'label' not in session:
+        return
+    counts = by_class.setdefault(session['label'], {'sessions': 0, 'detected': 0})
+    counts['sessions'] += 1
+    counts['detected'] += int(detected)
+
+
 def _attack_delay(stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[dict[str, Any]]) -> dict[str, Any]:
     delays_s: list[float] = []
     delays_flows: list[float] = []
@@ -273,13 +281,9 @@ def _attack_delay(stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[dic
         result = evaluate_detection_delay(times, flags[index], 'attack', session['change_point'])
         # Attack sessions with no flow at or after the change point; they can never be detected.
         n_without_flows += int(not (times >= session['change_point']).any())
-        counts = by_class.setdefault(session['label'], {'sessions': 0, 'detected': 0}) if 'label' in session else None
-        if counts is not None:
-            counts['sessions'] += 1
+        _count_class(by_class, session, result['detected'])
         if result['detected']:
             n_detected += 1
-            if counts is not None:
-                counts['detected'] += 1
             delays_s.append(result['delay_seconds'])
             delays_flows.append(result['delay_flows'])
     return {
