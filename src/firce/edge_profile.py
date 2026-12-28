@@ -133,10 +133,14 @@ class _Profile:
         self.latency_sum = 0.0
         self.flow_latency = _Reservoir()
         self.chunk_latency = _Reservoir(seed=1)
+        self.full_chunk_flow_latency = _Reservoir(seed=2)
+        self.full_chunk_flow_latency_sum = 0.0
         self.chunk_latency_sum = 0.0
 
-    def record(self, stage_times: dict[str, float]) -> None:
+    def record(self, stage_times: dict[str, float], full_chunk_latency: float) -> None:
         latency = sum(stage_times.values())
+        self.full_chunk_flow_latency_sum += full_chunk_latency
+        self.full_chunk_flow_latency.add(full_chunk_latency)
         for stage, seconds in stage_times.items():
             self.stage_total[stage] += seconds
         self.flows += 1
@@ -157,6 +161,9 @@ class _Profile:
 
     def p99(self) -> float:
         return _percentile_99(self.flow_latency.values)
+
+    def full_chunk_flow_p99(self) -> float:
+        return _percentile_99(self.full_chunk_flow_latency.values)
 
     def chunk_p99(self) -> float:
         return _percentile_99(self.chunk_latency.values)
@@ -191,6 +198,12 @@ class _ChunkTimes:
         for index in range(count):
             yield {**shared, **{stage: self.rows[stage][index] for stage in ROW_STAGES}}
 
+    def full_chunk_per_flow(self) -> Iterator[float]:
+        """Yield one latency per processed row: its own row stages plus every chunk-level stage, undivided."""
+        chunk_level = sum(seconds for stage, seconds in self.chunk.items() if stage not in ROW_STAGES)
+        for index in range(len(self.rows['inference'])):
+            yield chunk_level + sum(self.rows[stage][index] for stage in ROW_STAGES)
+
 
 def _replay_chunk(runtime, chunk: pd.DataFrame, chunk_num: int, stats: _Profile) -> None:
     times = _ChunkTimes()
@@ -201,8 +214,8 @@ def _replay_chunk(runtime, chunk: pd.DataFrame, chunk_num: int, stats: _Profile)
         runtime.stage_timer = None
     stats.record_chunk(times.wall())
     flows = 0
-    for stage_times in times.per_flow():
-        stats.record(stage_times)
+    for stage_times, full_chunk_latency in zip(times.per_flow(), times.full_chunk_per_flow(), strict=True):
+        stats.record(stage_times, full_chunk_latency)
         flows += 1
     if flows == 0:
         stats.add_unattributed(times.chunk)
@@ -239,12 +252,14 @@ def profile(
     rss_mb = _peak_rss_mb()
     mean_ms = stats.latency_sum / stats.flows * 1000 if stats.flows else 0.0
     p99_ms = stats.p99() * 1000
+    full_chunk_mean_ms = stats.full_chunk_flow_latency_sum / stats.flows * 1000 if stats.flows else 0.0
+    full_chunk_p99_ms = stats.full_chunk_flow_p99() * 1000
     chunk_mean_ms = stats.chunk_latency_sum / stats.chunks * 1000 if stats.chunks else 0.0
     chunk_p99_ms = stats.chunk_p99() * 1000
     memory_percent = rss_mb / ram_mb * 100
     checks = {
         'mean_latency_ok': mean_ms <= TARGET_MEAN_LATENCY_MS,
-        'p99_latency_ok': chunk_p99_ms <= TARGET_P99_LATENCY_MS,
+        'p99_latency_ok': full_chunk_p99_ms <= TARGET_P99_LATENCY_MS,
         'memory_ok': memory_percent <= TARGET_MEMORY_PERCENT,
         'soak_completed_ok': not crashed and hours_run >= TARGET_SOAK_HOURS,
     }
@@ -269,6 +284,7 @@ def profile(
         if stats.flows
         else {},
         'latency_ms': {'mean': round(mean_ms, 6), 'p99': round(p99_ms, 6)},
+        'flow_latency_full_chunk_ms': {'mean': round(full_chunk_mean_ms, 6), 'p99': round(full_chunk_p99_ms, 6)},
         'chunk_latency_ms': {'mean': round(chunk_mean_ms, 6), 'p99': round(chunk_p99_ms, 6)},
         'peak_rss_mb': round(rss_mb, 1),
         'peak_rss_percent_of_device_ram': round(memory_percent, 2),

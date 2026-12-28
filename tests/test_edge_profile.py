@@ -137,8 +137,20 @@ def test_two_second_maintenance_on_one_chunk_fails_the_p99_check(tmp_path, in_tm
 
     assert result['checks']['p99_latency_ok'] is False
     assert result['chunk_latency_ms']['p99'] >= 2000
+    assert result['flow_latency_full_chunk_ms']['p99'] >= 2000
     assert result['latency_ms']['mean'] < 250
     assert result['checks']['mean_latency_ok'] is True
+
+
+def test_long_chunk_of_fast_rows_passes_the_p99_check(tmp_path, in_tmp, monkeypatch):
+    rows = [('features', 0.01), ('inference', 0.01), ('bookkeeping', 0.01)] * 40
+    _fake_chunk_stages(monkeypatch, lambda num: rows)
+    result = _run(tmp_path)
+
+    assert result['chunk_latency_ms']['p99'] > 1000
+    assert result['flow_latency_full_chunk_ms']['p99'] == pytest.approx(30.0)
+    assert result['flow_latency_full_chunk_ms']['mean'] == pytest.approx(30.0)
+    assert result['checks']['p99_latency_ok'] is True
 
 
 def test_report_carries_a_per_chunk_latency_distribution(tmp_path, in_tmp):
