@@ -345,7 +345,8 @@ def evaluate_noise_faithfulness(
     For each row x let c be the argmax of model.predict_proba(x) and p0 its probability. Features are
     ranked as in evaluate_explanation_faithfulness. For each scale s, Gaussian noise with
     sigma = s * feature_std is added to the top_k features, and separately (same draw) to the low_k
-    features, then the row is clipped to [feature_min, feature_max]. The drop is p0 - predict_proba(perturbed)[c];
+    features, and only those entries are clipped to [feature_min, feature_max] (bounds widened to include the
+    original value, so clipping never moves a feature by itself). The drop is p0 - predict_proba(perturbed)[c];
     a row is faithful when drop_top > drop_low (strict). Draws are deterministic under `seed`.
 
     Args:
@@ -376,6 +377,8 @@ def evaluate_noise_faithfulness(
     std = np.asarray(feature_std, dtype=float)
     low_bound = np.asarray(feature_min, dtype=float)
     high_bound = np.asarray(feature_max, dtype=float)
+    lower = np.minimum(low_bound, rows)
+    upper = np.maximum(high_bound, rows)
     column_of = {name: idx for idx, name in enumerate(feature_names)}
     top_mask = np.zeros(rows.shape, dtype=bool)
     low_mask = np.zeros(rows.shape, dtype=bool)
@@ -392,8 +395,9 @@ def evaluate_noise_faithfulness(
     result: Dict[float, Dict[str, Any]] = {}
     for scale in scales:
         noise = rng.standard_normal(rows.shape) * (float(scale) * std)
-        perturbed_top = np.clip(rows + np.where(top_mask, noise, 0.0), low_bound, high_bound)
-        perturbed_low = np.clip(rows + np.where(low_mask, noise, 0.0), low_bound, high_bound)
+        noisy = np.clip(rows + noise, lower, upper)
+        perturbed_top = np.where(top_mask, noisy, rows)
+        perturbed_low = np.where(low_mask, noisy, rows)
         stacked = np.asarray(model.predict_proba(np.vstack([perturbed_top, perturbed_low])))
         drop_top = p0 - stacked[:n][idx, classes]
         drop_low = p0 - stacked[n:][idx, classes]

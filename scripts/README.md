@@ -283,7 +283,7 @@ CPU tiers use `--modelVariant rf` or `xgb`; the Jetson and M1 use feedforward wi
 * They may assume specific dataset formats used in FIRCE experiments
 * Errors are often due to schema mismatches — verify upstream pipeline outputs
 * Deck vs code: the deck's τ_d is `--driftThreshold` in code, default 0.0 (any flagged row retrains); 0.5 is one point of the tau-sweep grid
-* Deck vs code: Study B faithfulness is reported both as deletion-to-baseline and as Gaussian noise perturbation at s = 0.05, 0.1, 0.25 (`--studyBNoiseScales`; sigma = s x the train-split per-feature sample std, recorded as `noise_reference = train`)
+* Deck vs code: Study B faithfulness is reported both as deletion-to-baseline and as Gaussian noise perturbation at s = 0.05, 0.1, 0.25 (`--studyBNoiseScales`; sigma = s x the per-feature std (ddof=0) of a seeded train sample of at most 5000 rows, recorded as `noise_reference = train`)
 
 ---
 

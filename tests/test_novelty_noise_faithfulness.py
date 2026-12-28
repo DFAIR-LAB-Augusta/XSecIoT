@@ -67,6 +67,38 @@ def test_noise_faithfulness_clips_to_observed_range():
     assert 0.0 <= clipped[1.0]['fraction'] <= 1.0
 
 
+class _LinearFirstFeatureModel:
+    """Two-class model whose class-0 probability is linear in feature 0, so a clip shows up as a drop."""
+
+    def predict_proba(self, x):
+        p = 0.5 + np.asarray(x)[:, 0] / 1000.0
+        return np.column_stack([p, 1.0 - p])
+
+
+def test_noise_faithfulness_clipping_alone_is_not_a_perturbation():
+    rows = _rows(8)
+    rows[:, 0] = 60.0
+    explanations = _explanations(8, 'f0')
+    for scale in (0.0, 1e-6):
+        result = evaluate_noise_faithfulness(
+            _LinearFirstFeatureModel(), rows, explanations, NAMES, STD, LOW, HIGH, 3, (scale,), 0
+        )[scale]
+        assert abs(result['mean_diff']) < 1e-5
+    zero = evaluate_noise_faithfulness(
+        _LinearFirstFeatureModel(), rows, explanations, NAMES, STD, LOW, HIGH, 3, (0.0,), 0
+    )[0.0]
+    assert zero['mean_diff'] == 0.0
+    assert zero['fraction'] == 0.0
+
+
+def test_noise_faithfulness_zero_noise_leaves_out_of_range_columns_alone():
+    rows = _rows(8)
+    rows[:, 0] = 100.0
+    result = _run(rows, _explanations(8, 'f9'), scales=(0.0,))[0.0]
+    assert result['mean_diff'] == 0.0
+    assert result['fraction'] == 0.0
+
+
 def test_noise_faithfulness_empty_input_gives_none():
     result = _run(np.empty((0, 10)), [])
     for block in result.values():
