@@ -91,6 +91,27 @@ def test_noise_faithfulness_clipping_alone_is_not_a_perturbation():
     assert zero['fraction'] == 0.0
 
 
+class _GatedModel:
+    """Class-0 probability follows feature 0 only while feature 1 is exactly 0, so a clip on feature 0 cannot cancel."""
+
+    def predict_proba(self, x):
+        x = np.asarray(x)
+        p = 0.5 + np.where(x[:, 1] == 0.0, x[:, 0] / 1000.0, 0.0)
+        return np.column_stack([p, 1.0 - p])
+
+
+def test_noise_faithfulness_unperturbed_out_of_range_feature_is_untouched_in_both_sets():
+    rows = _rows(8)
+    rows[:, 0] = 60.0
+    rows[:, 1] = 0.0
+    contributions = {name: 1.0 for name in NAMES}
+    contributions.update(f1=10.0, f3=9.0, f4=8.0, f2=0.001, f5=0.002, f6=0.003)
+    explanations = [{'contributions': dict(contributions)} for _ in range(8)]
+    result = evaluate_noise_faithfulness(_GatedModel(), rows, explanations, NAMES, STD, LOW, HIGH, 3, (1e-6,), 0)[1e-6]
+    assert abs(result['mean_diff'] - 0.06) < 1e-9
+    assert result['fraction'] == 1.0
+
+
 def test_noise_faithfulness_zero_noise_leaves_out_of_range_columns_alone():
     rows = _rows(8)
     rows[:, 0] = 100.0
