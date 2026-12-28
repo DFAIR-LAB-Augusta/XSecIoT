@@ -255,20 +255,21 @@ def _process_row(
     ground_truth: pd.Series | None,
     row_index: int,
 ) -> None:
-    """Classify one row and record its outcome; the ``bookkeeping`` stage covers outcome recording and the log append."""
+    """Classify one row and record its outcome; every statement of the body is inside a timed stage; ``bookkeeping`` covers prediction checks, outcome recording and the log append."""
     start = time.perf_counter()
-    raw_row = clean_chunk.iloc[row_index]
-
-    if raw_row.isnull().all():
-        logger.warning('Row %d is empty.', row_index)
-
     with _stage(runtime, 'features'):
+        raw_row = clean_chunk.iloc[row_index]
+
+        if raw_row.isnull().all():
+            logger.warning('Row %d is empty.', row_index)
+
         x_row = _build_row_features(raw_row)
 
-    if x_row.empty:
-        logger.warning('Row %d is empty after preprocessing.', row_index)
+        if x_row.empty:
+            logger.warning('Row %d is empty after preprocessing.', row_index)
 
-    row_to_log = x_row.copy()
+        row_to_log = x_row.copy()
+
     with _stage(runtime, 'inference'):
         prediction = predict_row(
             x_row,
@@ -280,15 +281,15 @@ def _process_row(
             PRED_THRESHOLD,
         )
 
-    if runtime.config.model_type == ModelType.BINARY:
-        if prediction not in (0, 1):
-            logger.error('Row %d prediction: %r', row_index, prediction)
-    elif runtime.label_encoder is not None and prediction not in range(len(runtime.label_encoder.classes_)):
-        logger.error('Row %d prediction: %r', row_index, prediction)
-
-    logger.debug('Classified row in %.4fs', time.perf_counter() - start)
-
     with _stage(runtime, 'bookkeeping'):
+        if runtime.config.model_type == ModelType.BINARY:
+            if prediction not in (0, 1):
+                logger.error('Row %d prediction: %r', row_index, prediction)
+        elif runtime.label_encoder is not None and prediction not in range(len(runtime.label_encoder.classes_)):
+            logger.error('Row %d prediction: %r', row_index, prediction)
+
+        logger.debug('Classified row in %.4fs', time.perf_counter() - start)
+
         _record_prediction_outcome(
             runtime=runtime,
             row_index=row_index,
