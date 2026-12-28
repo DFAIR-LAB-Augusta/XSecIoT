@@ -42,7 +42,7 @@ from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 from torch.utils.data import DataLoader, Subset, TensorDataset
 
-from firce.classes import BINARY_LABEL_MAP, derive_mc_label, to_binary_label
+from firce.classes import BINARY_LABEL_MAP, derive_mc_label
 from firce.models.feedforward_binary import FeedForwardBinary
 from firce.models.feedforward_multiclass import FeedForwardMulticlass
 from firce.runtime.artifacts import label_encoder_name, model_name, pca_name, scaler_name
@@ -198,11 +198,6 @@ class SupportsPredict(Protocol):
         raise NotImplementedError
 
 
-def _train_label(value: Any) -> Any:
-    """Map a string label through the shared binary map; unmapped values become NaN and are dropped later."""
-    return to_binary_label(value) if isinstance(value, str) and value in BINARY_LABEL_MAP else np.nan
-
-
 def _unsw_clean(df: pd.DataFrame) -> pd.DataFrame:
     logging.debug('Removing UNSW-specific columns from the dataset')
     return df.drop(columns=UNSW_DROP_COLS, errors='ignore')
@@ -301,7 +296,7 @@ def train_ce_binary(
     y_series = df[label_col]
 
     if pd.api.types.is_string_dtype(y_series):
-        y_series = y_series.map(_train_label)
+        y_series = y_series.map(BINARY_LABEL_MAP)
 
     y_series = pd.to_numeric(y_series, errors='coerce')
 

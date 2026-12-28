@@ -20,6 +20,7 @@ from firce.drift_monitor.factory import build_monitor
 from firce.models.mlp_ce import MLP_CE
 from firce.models.mlp_ce_multiclass import MLPCEMulticlass
 from firce.novelty.llm_reporting import create_local_llm_backend
+from firce.runtime.artifacts import label_encoder_name
 from firce.runtime.constants import (
     FINAL_LOG_COLUMNS,
     FULL_DROP_COLS,
@@ -402,7 +403,7 @@ def load_label_encoder(config: SimulationConfig) -> Any | None:
     if config.model_type != ModelType.MULTI:
         return None
     dataset_name = config.aggregated_path.parent.name
-    encoder_path = Path('multi_class_models') / dataset_name / 'label_encoder_multi.pkl'
+    encoder_path = Path('multi_class_models') / dataset_name / label_encoder_name()
     return joblib.load(encoder_path)
 
 
