@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from sklearn.tree import DecisionTreeClassifier
@@ -101,3 +102,42 @@ def test_conformal_drift_monitor_binary_fit_and_detect(ce_type, extra_kwargs):
     assert result.row_flags.dtype == bool
     assert result.chunk_drift == bool(result.row_flags.any())
     assert result.metadata['chunk_size'] == 1
+
+
+@pytest.mark.parametrize(
+    'raw',
+    [
+        {'class': np.array([0]), 'p_value': np.array([0.01])},
+        pd.DataFrame({'class': [0], 'p_value': [0.01]}),
+        np.array([0.01]),
+        0.01,
+    ],
+    ids=['dict', 'dataframe', 'array_1d', 'scalar'],
+)
+@pytest.mark.parametrize('pval_scale,expected', [(1.0, True), (90.0, False)])
+def test_detect_drift_accepts_every_p_value_shape(raw, pval_scale, expected):
+    X, y = _make_binary_data()
+    ce = ConformalEvaluator(CEType.ICE, DecisionTreeClassifier(random_state=0), calibration_split=0.3, random_state=0)
+    ce.calibrate(X, y, PerformanceStats())
+    ce.thresholds = {0: 0.05, 1: 0.05}
+
+    def scaled(r):
+        if isinstance(r, dict):
+            return {'class': r['class'], 'p_value': r['p_value'] * pval_scale}
+        if isinstance(r, pd.DataFrame):
+            return r.assign(p_value=r['p_value'] * pval_scale)
+        return r * pval_scale
+
+    ce.evaluator.predict_p_values = lambda _X: scaled(raw)
+
+    assert ce.detect_drift(X[[0]]).tolist() == [expected]
+
+
+def test_detect_drift_rejects_unknown_p_value_shape():
+    X, y = _make_binary_data()
+    ce = ConformalEvaluator(CEType.ICE, DecisionTreeClassifier(random_state=0), calibration_split=0.3, random_state=0)
+    ce.calibrate(X, y, PerformanceStats())
+    ce.evaluator.predict_p_values = lambda _X: 'bad'
+
+    with pytest.raises(ValueError, match='Unexpected p_values format'):
+        ce.detect_drift(X[[0]])

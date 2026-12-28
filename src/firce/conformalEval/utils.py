@@ -9,6 +9,9 @@ from typing import Any
 import numpy as np
 import toml
 
+from sklearn.base import BaseEstimator
+from sklearn.base import clone as sk_clone
+
 try:
     from xgboost import XGBClassifier
 except ImportError:
@@ -19,64 +22,32 @@ logger = logging.getLogger(__name__)
 
 def clone_model(model: Any) -> Any:
     """
-    Return a fresh, unfitted copy of ``model``.
+    Return a fresh, unfitted copy of ``model``, dispatching on what the model supports.
 
-    The cloning strategy is tolerant of non-scikit-learn estimators and follows
-    this precedence:
-      1) Use ``model.clone()`` if available (preferred for custom models).
-      2) Special-case ``xgboost.XGBClassifier`` via its constructor + ``get_params()``.
-      3) Use ``sklearn.base.clone`` when compatible.
-      4) Reconstruct via ``model.get_params()`` and the model's constructor signature.
-      5) Fall back to ``copy.deepcopy``.
+    Precedence:
+      1) ``model.clone()`` when the model defines one (custom models).
+      2) ``xgboost.XGBClassifier`` via its constructor + ``get_params()``.
+      3) ``sklearn.base.clone`` for scikit-learn estimators.
+      4) Reconstruction from ``get_params()`` and the constructor signature.
+      5) ``copy.deepcopy`` (e.g. torch modules).
 
     Args:
         model: The estimator or model instance to clone.
 
     Returns:
         A new, unfitted instance of the same model (or a functionally equivalent one).
-
-    Raises:
-        ValueError: If cloning fails and a deep copy cannot be created.
     """
-    # 1) Custom clone method
-    if hasattr(model, 'clone') and callable(getattr(model, 'clone')):
-        try:
-            return model.clone()
-        except Exception as e:
-            logger.debug(f'[clone_model] model.clone() failed: {e!r}')
-
-    # 2) Special handling for XGBClassifier
+    if callable(getattr(model, 'clone', None)):
+        return model.clone()
     if XGBClassifier is not None and isinstance(model, XGBClassifier):
-        try:
-            params = model.get_params()
-            return XGBClassifier(**params)
-        except Exception as e:
-            logger.debug(f'[clone_model] XGBClassifier reinit failed: {e!r}')
-
-    # 3) scikit-learn clone (when available/compatible)
-    try:
-        from sklearn.base import clone as sk_clone  # type: ignore
-
+        return XGBClassifier(**model.get_params())
+    if isinstance(model, BaseEstimator):
         return sk_clone(model)
-    except Exception as e:
-        logger.debug(f'[clone_model] sklearn.clone failed: {e!r}')
-
-    # 4) Reconstruct via get_params + constructor signature
-    if hasattr(model, 'get_params') and callable(getattr(model, 'get_params')):
-        try:
-            params = model.get_params(deep=True)
-            sig = inspect.signature(model.__class__)
-            ctor_kwargs = {k: v for k, v in params.items() if k in sig.parameters}
-            return model.__class__(**ctor_kwargs)
-        except Exception as e:
-            logger.debug(f'[clone_model] get_params reinit failed: {e!r}')
-
-    # 5) Last resort: deepcopy
-    try:
-        return copy.deepcopy(model)
-    except Exception as e:
-        logger.debug(f'[clone_model] deepcopy failed: {e!r}')
-        raise ValueError(f'Unsupported model type for cloning: {type(model)!r}') from e
+    if callable(getattr(model, 'get_params', None)):
+        params = model.get_params(deep=True)
+        sig = inspect.signature(model.__class__)
+        return model.__class__(**{k: v for k, v in params.items() if k in sig.parameters})
+    return copy.deepcopy(model)
 
 
 def compute_nonconformity_scores(probas, true_labels, class_list):

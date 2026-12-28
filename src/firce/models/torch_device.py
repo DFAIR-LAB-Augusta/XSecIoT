@@ -17,6 +17,7 @@ from __future__ import annotations
 import functools
 import gc
 import logging
+import os
 
 from typing import Tuple
 
@@ -92,13 +93,7 @@ def pick_device() -> torch.device:
         logger.warning('CUDA failed smoke test; falling back. Reason: %s', why)
 
     if _mps_usable():
-        try:
-            import os
-
-            os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')
-        except Exception:
-            pass
-
+        os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')
         dev = torch.device('mps')
         ok, why = _smoke_test(dev)
         if ok:
@@ -107,7 +102,7 @@ def pick_device() -> torch.device:
         logger.warning('MPS failed smoke test; falling back. Reason: %s', why)
         try:
             torch.mps.empty_cache()
-        except Exception:
+        except RuntimeError:  # a device that just failed its smoke test may also fail to release its cache
             pass
         gc.collect()
 
@@ -133,14 +128,9 @@ def resolve_device(choice: str | torch.device | None) -> torch.device:
 
 def _set_precision_safe() -> None:
     """
-    Attempt to set float32 matmul precision for better numerical stability.
-
-    This is a no-op if the option is not supported.
+    Set float32 matmul precision to 'high' for better numerical stability.
     """
-    try:
-        torch.set_float32_matmul_precision('high')
-    except Exception:
-        pass
+    torch.set_float32_matmul_precision('high')
 
 
 if __name__ == '__main__':
