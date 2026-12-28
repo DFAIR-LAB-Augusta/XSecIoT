@@ -113,3 +113,9 @@ def test_novelty_rule_cli_accepts_new_rules(monkeypatch, tmp_path, rule):
     data.write_text('a\n1\n')
     monkeypatch.setattr(sys, 'argv', ['prog', str(data), str(data), '--noveltyRule', rule])
     assert _build_config_from_args(parse_sim_args()).novelty_rule == rule
+
+
+def test_novelty_rules_is_the_utils_names_constant():
+    from firce.utils import names
+
+    assert NOVELTY_RULES is names.NOVELTY_RULES

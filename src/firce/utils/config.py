@@ -30,7 +30,7 @@ from pydantic import (
 )
 
 from firce.classes import CANONICAL_CLASSES
-from firce.novelty.decision_rules import NOVELTY_RULES
+from firce.utils.names import NOVELTY_RULES
 
 
 class ModelType(str, Enum):
@@ -240,7 +240,7 @@ class SimulationConfig(BaseModel):
     @field_validator('novelty_rule')
     @classmethod
     def _novelty_rule_is_valid(cls, value: str) -> str:
-        """Validate novelty_rule against firce.novelty.decision_rules.NOVELTY_RULES."""
+        """Validate novelty_rule against firce.utils.names.NOVELTY_RULES."""
         if value not in NOVELTY_RULES:
             raise ValueError(f'novelty_rule must be one of {NOVELTY_RULES}')
         return value
@@ -248,7 +248,7 @@ class SimulationConfig(BaseModel):
     @field_validator('novelty_selective_mode')
     @classmethod
     def _novelty_selective_mode_is_valid(cls, value: str) -> str:
-        """Validate novelty_selective_mode against firce.novelty.explain's supported modes."""
+        """Validate novelty_selective_mode against the novelty explain module's supported modes."""
         valid_modes = ('sampled', 'unknown_only', 'windowed')
         if value not in valid_modes:
             raise ValueError(f'novelty_selective_mode must be one of {valid_modes}')
@@ -257,7 +257,7 @@ class SimulationConfig(BaseModel):
     @field_validator('novelty_explain_method')
     @classmethod
     def _novelty_explain_method_is_valid(cls, value: str) -> str:
-        """Validate novelty_explain_method against firce.novelty.explain's supported methods."""
+        """Validate novelty_explain_method against the novelty explain module's supported methods."""
         valid_methods = ('shap', 'lime')
         if value not in valid_methods:
             raise ValueError(f'novelty_explain_method must be one of {valid_methods}')

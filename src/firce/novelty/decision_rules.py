@@ -18,6 +18,7 @@ from typing import Any, Dict
 import numpy as np
 
 from firce.conformalEval.utils import compute_nonconformity_scores, compute_p_values
+from firce.utils.names import NOVELTY_RULES
 
 
 def compute_all_class_p_values(
@@ -54,9 +55,6 @@ def compute_all_class_p_values(
 def max_softmax_confidence(probas: np.ndarray) -> np.ndarray:
     """Model-confidence signal: max predicted probability per sample."""
     return np.max(probas, axis=1)
-
-
-NOVELTY_RULES = ('confidence', 'conformal', 'combined', 'margin', 'entropy')
 
 
 def apply_novelty_rule(

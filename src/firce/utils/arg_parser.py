@@ -2,8 +2,8 @@ import argparse
 
 from pathlib import Path
 
-from firce.novelty.decision_rules import NOVELTY_RULES
 from firce.utils.config import CEType, ModelType, ModelVariant, MonitorType
+from firce.utils.names import NOVELTY_RULES
 
 
 def _drift_threshold(value: str) -> float:
