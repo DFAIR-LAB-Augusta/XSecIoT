@@ -22,6 +22,8 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+MAX_CONTENT_LENGTH = 16 * 1024 * 1024
+
 
 @dataclass
 class StreamingBatchServer:
@@ -30,6 +32,10 @@ class StreamingBatchServer:
 
     The request body must contain CSV text. Each successfully parsed payload
     is converted to a pandas dataframe and placed on ``queue``.
+
+    The listener is unauthenticated: keep ``host`` on loopback (the default) and
+    never bind it to a non-loopback address. Bodies declaring more than
+    ``MAX_CONTENT_LENGTH`` bytes are refused with 413 before being read.
     """
 
     host: str = '127.0.0.1'
@@ -64,6 +70,12 @@ class StreamingBatchServer:
                 """Handle an incoming CSV batch."""
                 try:
                     content_length = int(self.headers.get('Content-Length', '0'))
+                    if content_length < 0:
+                        raise ValueError('negative Content-Length')
+                    if content_length > MAX_CONTENT_LENGTH:
+                        self.close_connection = True
+                        self._write_response(413, f'Error: body exceeds {MAX_CONTENT_LENGTH} bytes')
+                        return
                     payload = self.rfile.read(content_length).decode('utf-8')
                     dataframe = pd.read_csv(io.StringIO(payload))
 

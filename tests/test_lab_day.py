@@ -194,3 +194,29 @@ def test_guarded_sweep_is_the_d2_grid_with_guarded_flag(tmp_path):
     assert 'WORKDIR="datasets/RG3_derived/sim_runs/$PROFILE-$RUN_PREFIX/' in block
     assert '--guarded' in block
     assert 'd2-sweep' not in block
+
+
+def test_study_a_day_count_ignores_quoting(tmp_path):
+    body = 'schema = 1\n[[session]]\ntag = "a"\nday = "2027-01-15"\n[[session]]\ntag = "b"\nday = 2027-01-15\n'
+    result = run('--dry-run', '--only', 'a', root=manifest_root(tmp_path, body))
+    assert 'WARNING: study-a: one capture day' in result.stdout
+
+
+def test_run_sim_guarded_skips_the_none_ce_type(tmp_path):
+    stubs = tmp_path / 'stubs'
+    stubs.mkdir()
+    calls = tmp_path / 'uv_calls.txt'
+    uv = stubs / 'uv'
+    uv.write_text(f'#!/usr/bin/env bash\necho "$*" >> {shlex.quote(str(calls))}\n')
+    uv.chmod(0o755)
+    run_sim = LAB_DAY.parents[1] / 'run_sim.sh'
+    env = {'PATH': f'{stubs}:{os.environ["PATH"]}', 'UV': str(uv)}
+    result = subprocess.run(
+        ['bash', str(run_sim), '--guarded'], capture_output=True, text=True, check=False, env=env, cwd=tmp_path
+    )
+    assert result.returncode == 0, result.stderr
+    lines = [line for line in calls.read_text().splitlines() if line.startswith('run firce ')]
+    assert len(lines) == 300
+    ce_types = {shlex.split(line)[shlex.split(line).index('--ceType') + 1] for line in lines}
+    assert ce_types == {'ice', 'approx_cce', 'cce', 'approx_tce'}
+    assert all('--guarded' in shlex.split(line) for line in lines)

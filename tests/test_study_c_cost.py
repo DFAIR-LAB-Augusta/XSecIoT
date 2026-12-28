@@ -5,6 +5,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+import torch
 
 from firce.experiments.aggregate_study_c import aggregate, load_seed_runs, render_comparison_md
 from firce.experiments.study_bc import run_llm_arms, run_study_c, score_study_c_records, summarize_study_c
@@ -57,7 +58,8 @@ def test_template_arm_records_time_and_no_tokens():
         assert cost['gpu_peak_bytes'] is None
 
 
-def test_llm_arm_records_tokens_and_time_and_no_gpu_on_cpu(tmp_path):
+def test_llm_arm_records_tokens_and_time_and_no_gpu_on_cpu(tmp_path, monkeypatch):
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
     explanations, contexts = _inputs()
     reports = run_llm_arms(
         explanations, contexts, KNOWN, [_arm()], tmp_path, lambda name: StubBackend(StubTokenizer())

@@ -122,7 +122,7 @@ study_a_notes() {
   if ! grep -Eq '^[^#]*kind[[:space:]]*=[[:space:]]*"benign"' "$manifest"; then
     echo "no benign change-point session (#213): add change_points to a capture in configs/rg3/sessions.toml"
   fi
-  if (($(grep -E '^[[:space:]]*day[[:space:]]*=' "$manifest" | sort -u | wc -l) < 2)); then
+  if (($(grep -E '^[[:space:]]*day[[:space:]]*=' "$manifest" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' | sort -u | wc -l) < 2)); then
     echo "one capture day: slide-69 day variance needs sessions on two or more days"
   fi
 }

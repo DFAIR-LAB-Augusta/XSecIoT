@@ -4,7 +4,8 @@
 # tau-sweep run one slice per array task:
 #   run_sim.sh [--source dfair|unsw|cic] [--seed N] [--tau TAU_D] [--workdir DIR] [--guarded]
 # --tau runs the primary ICE config once (run 0) with --driftThreshold TAU_D.
-# --guarded appends --guarded to every firce call (guarded retrain swap, scripts/slurm guarded-sweep).
+# --guarded appends --guarded to every firce call (guarded retrain swap, scripts/slurm guarded-sweep)
+# and drops the none CE type (no retrain, so nothing to guard): 300 runs for the full grid.
 # --workdir is the directory firce runs from (relative to the repo root), so concurrent tasks do
 # not share its cwd-relative state (ce_log.csv.gz, binary_models/, logging/).
 
@@ -69,6 +70,11 @@ while (($#)); do
     *) err "unknown argument: $1"; exit 2 ;;
   esac
 done
+
+# A guarded none run never retrains, so it would duplicate the d2-sweep none run.
+if ((GUARDED)); then
+  mapfile -t CE_TYPES < <(printf '%s\n' "${CE_TYPES[@]}" | grep -vx none)
+fi
 
 SUCCEEDED=()
 
