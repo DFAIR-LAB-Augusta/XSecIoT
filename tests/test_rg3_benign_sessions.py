@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -168,3 +170,22 @@ def test_summarize_one_day_has_no_day_columns():
     table = pd.DataFrame([{'seed': 0, 'session_id': 's1', 'day': 'd1', **keys, 'alert_burden': 0.1}])
     summary = summarize({0: [{**keys, 'alert_burden': 0.2}]}, table)
     assert 'n_days' not in summary.columns
+
+
+def test_benign_window_excludes_held_out_flows_and_counts_them():
+    times = [CHANGE - 1200 + 60 * i for i in range(40)]
+    burst = [20, 21, 22, 23]
+    y_true = np.array(['a'] * 40, dtype=object)
+    y_true[burst] = 'scan'
+    stream = replace(_scored(times, flagged=[22, 23]), y_true=y_true)
+    val = _scored(times, flagged=[])
+    sessions = build_sessions(stream, ['scan'], 1800, change_points=_points('d1'))
+    benign = next(s for s in sessions if s['session_type'] == 'benign')
+    assert benign['n_excluded_held_out'] == 4
+    assert not set(benign['index']) & set(burst)
+    rows, _ = evaluate_seed_sessions(
+        val, stream, ['scan'], ['a', 'b'], fa_targets=[0.5], change_points=_points('d1'), session_days={}
+    )
+    row = next(r for r in rows if r['rule'] == 'confidence' and r['fa_mode'] == 'pooled')
+    assert row['n_benign_excluded_held_out'] == 4
+    assert row['benign_fa_rate'] == 0.0

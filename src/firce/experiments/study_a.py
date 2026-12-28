@@ -96,7 +96,17 @@ def _benign_spans(change_points: pd.DataFrame | None, device: Any) -> list[tuple
     return [(float(unix), float(unix)) for unix in change_points.loc[applies, 'unix']]
 
 
-def _benign_sessions(stream: ScoredSplit, lookback_s: float, change_points: pd.DataFrame) -> list[dict[str, Any]]:
+def _device_rows(stream: ScoredSplit, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Row positions of `stream` where `mask` holds, time-sorted (stable), and their timestamps."""
+    rows = np.flatnonzero(mask)
+    rows = rows[np.argsort(stream.timestamp[rows], kind='stable')]
+    return rows, stream.timestamp[rows]
+
+
+def _benign_sessions(
+    stream: ScoredSplit, held_out: Collection[str], lookback_s: float, change_points: pd.DataFrame
+) -> list[dict[str, Any]]:
+    """Benign sessions; held-out flows inside a window are dropped (no new attacks) and counted in `n_excluded_held_out`."""
     sessions: list[dict[str, Any]] = []
     for point in change_points.itertuples(index=False):
         mask = np.ones(len(stream.timestamp), dtype=bool)
@@ -104,16 +114,17 @@ def _benign_sessions(stream: ScoredSplit, lookback_s: float, change_points: pd.D
             mask &= stream.session_id == point.tag
         if isinstance(point.device, str):
             mask &= stream.device == point.device
-        rows = np.flatnonzero(mask)
-        rows = rows[np.argsort(stream.timestamp[rows], kind='stable')]
-        times = stream.timestamp[rows]
+        rows, times = _device_rows(stream, mask)
         in_window = (times >= point.unix - lookback_s) & (times <= point.unix + lookback_s)
+        window = rows[in_window]
+        is_held_out = np.isin(stream.y_true[window], list(held_out))
         sessions.append({
             'session_type': 'benign',
             'device': point.device if isinstance(point.device, str) else None,
-            'index': rows[in_window],
+            'index': window[~is_held_out],
             'change_point': float(point.unix),
             'tag': point.tag,
+            'n_excluded_held_out': int(is_held_out.sum()),
         })
     return sessions
 
@@ -142,7 +153,7 @@ def build_sessions(
     With `change_points` (columns tag, unix, device; from the manifest, #213), each row is one benign session:
     the rows of that capture session (all of the stream when it carries no session ids) in
     [unix - lookback_s, unix + lookback_s], restricted to the row's device when it names one, with
-    change_point = unix. Stable windows must not overlap a benign change point of their device either.
+    change_point = unix. Held-out flows in the window are dropped and counted in `n_excluded_held_out`. Stable windows must not overlap a benign change point of their device either.
 
     Returns:
         Dicts with `session_type`, `device`, `index` (stream row positions, time-sorted)
@@ -152,14 +163,11 @@ def build_sessions(
     held_out = list(held_out)
     is_held_out = np.isin(stream.y_true, held_out)
     sessions: list[dict[str, Any]] = []
-    benign = _benign_sessions(stream, lookback_s, change_points) if change_points is not None else []
+    benign = _benign_sessions(stream, held_out, lookback_s, change_points) if change_points is not None else []
     if gt_windows is not None:
         attempts = gt_windows[gt_windows['label'].isin(held_out)]
         for attempt in attempts.itertuples(index=False):
-            mask = stream.device == attempt.device
-            rows = np.flatnonzero(mask)
-            rows = rows[np.argsort(stream.timestamp[rows], kind='stable')]
-            times = stream.timestamp[rows]
+            rows, times = _device_rows(stream, stream.device == attempt.device)
             in_window = (times >= attempt.start_unix - lookback_s) & (times <= attempt.end_unix)
             sessions.append({
                 'session_type': 'attack',
@@ -169,9 +177,7 @@ def build_sessions(
                 'label': attempt.label,
             })
     for device in pd.unique(stream.device):
-        rows = np.flatnonzero(stream.device == device)
-        rows = rows[np.argsort(stream.timestamp[rows], kind='stable')]
-        times = stream.timestamp[rows]
+        rows, times = _device_rows(stream, stream.device == device)
         held = is_held_out[rows]
         if gt_windows is not None:
             device_gt = gt_windows[gt_windows['device'] == device]
@@ -256,65 +262,79 @@ def _median(values: list[float]) -> float | None:
     return float(np.median(values)) if values else None
 
 
-def _delay_metrics(stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def _attack_delay(stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[dict[str, Any]]) -> dict[str, Any]:
     delays_s: list[float] = []
     delays_flows: list[float] = []
-    n_attack = n_detected = n_without_flows = stable_alerts = stable_flows = 0
-    benign_alerts = benign_flows = n_benign_alerted = 0
-    benign_delays_s: list[float] = []
-    n_benign = sum(session['session_type'] == 'benign' for session in sessions)
+    n_detected = n_without_flows = 0
     by_class: dict[str, dict[str, int]] = {}
     for session in sessions:
         index = session['index']
-        if session['session_type'] == 'benign':
-            result = evaluate_detection_delay(stream.timestamp[index], flags[index], 'benign')
-            benign_alerts += result['false_alerts']
-            benign_flows += result['n_flows']
-            alerted = stream.timestamp[index][flags[index] & (stream.timestamp[index] >= session['change_point'])]
-            if alerted.size:
-                n_benign_alerted += 1
-                benign_delays_s.append(float(alerted.min() - session['change_point']))
-            continue
-        result = evaluate_detection_delay(
-            stream.timestamp[index], flags[index], session['session_type'], session['change_point']
-        )
-        if session['session_type'] == 'attack':
-            n_attack += 1
-            # Attack sessions with no flow at or after the change point; they can never be detected.
-            n_without_flows += int(not (stream.timestamp[index] >= session['change_point']).any())
-            counts = (
-                by_class.setdefault(session['label'], {'sessions': 0, 'detected': 0}) if 'label' in session else None
-            )
+        times = stream.timestamp[index]
+        result = evaluate_detection_delay(times, flags[index], 'attack', session['change_point'])
+        # Attack sessions with no flow at or after the change point; they can never be detected.
+        n_without_flows += int(not (times >= session['change_point']).any())
+        counts = by_class.setdefault(session['label'], {'sessions': 0, 'detected': 0}) if 'label' in session else None
+        if counts is not None:
+            counts['sessions'] += 1
+        if result['detected']:
+            n_detected += 1
             if counts is not None:
-                counts['sessions'] += 1
-            if result['detected']:
-                n_detected += 1
-                if counts is not None:
-                    counts['detected'] += 1
-                delays_s.append(result['delay_seconds'])
-                delays_flows.append(result['delay_flows'])
-        else:
-            stable_alerts += result['false_alerts']
-            stable_flows += result['n_flows']
-    benign = (
-        {
-            'n_benign_sessions': n_benign,
-            'n_benign_alerted': n_benign_alerted,
-            'benign_fa_rate': benign_alerts / benign_flows if benign_flows else None,
-            'median_benign_delay_s': _median(benign_delays_s),
-        }
-        if n_benign
-        else {}
-    )
+                counts['detected'] += 1
+            delays_s.append(result['delay_seconds'])
+            delays_flows.append(result['delay_flows'])
     return {
-        **benign,
-        'n_attack_sessions': n_attack,
+        'n_attack_sessions': len(sessions),
         'n_detected': n_detected,
         'n_attack_sessions_without_flows': n_without_flows,
         'detected_by_class': by_class,
         'median_delay_s': _median(delays_s),
         'median_delay_flows': _median(delays_flows),
-        'stable_fa_rate': stable_alerts / stable_flows if stable_flows else None,
+    }
+
+
+def _benign_delay(stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Benign-session metrics (empty without benign sessions); held-out flows were already dropped from each window."""
+    if not sessions:
+        return {}
+    alerts = n_flows = n_alerted = excluded = 0
+    delays_s: list[float] = []
+    for session in sessions:
+        index = session['index']
+        times = stream.timestamp[index]
+        result = evaluate_detection_delay(times, flags[index], 'benign')
+        alerts += result['false_alerts']
+        n_flows += result['n_flows']
+        excluded += session.get('n_excluded_held_out', 0)
+        alerted = times[flags[index] & (times >= session['change_point'])]
+        if alerted.size:
+            n_alerted += 1
+            delays_s.append(float(alerted.min() - session['change_point']))
+    return {
+        'n_benign_sessions': len(sessions),
+        'n_benign_alerted': n_alerted,
+        'benign_fa_rate': alerts / n_flows if n_flows else None,
+        'median_benign_delay_s': _median(delays_s),
+        'n_benign_excluded_held_out': excluded,
+    }
+
+
+def _stable_fa(stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    alerts = n_flows = 0
+    for session in sessions:
+        index = session['index']
+        result = evaluate_detection_delay(stream.timestamp[index], flags[index], 'stable')
+        alerts += result['false_alerts']
+        n_flows += result['n_flows']
+    return {'stable_fa_rate': alerts / n_flows if n_flows else None}
+
+
+def _delay_metrics(stream: ScoredSplit, flags: np.ndarray, sessions: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Attack, benign and stable session metrics of one rule's flags."""
+    by_type = {kind: [s for s in sessions if s['session_type'] == kind] for kind in ('attack', 'benign', 'stable')}
+    return {
+        **_benign_delay(stream, flags, by_type['benign']),
+        **_attack_delay(stream, flags, by_type['attack']),
+        **_stable_fa(stream, flags, by_type['stable']),
     }
 
 
