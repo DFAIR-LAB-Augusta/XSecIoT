@@ -105,7 +105,7 @@ def _read_day(raw: dict, where: str) -> str | None:
     if day is None:
         return None
     try:
-        return date.fromisoformat(day).isoformat() if isinstance(day, str) else date.fromisoformat(str(day)).isoformat()
+        return date.fromisoformat(str(day)).isoformat()
     except ValueError:
         raise ManifestError(f'{where}: day {day!r} must be an ISO date (YYYY-MM-DD)') from None
 

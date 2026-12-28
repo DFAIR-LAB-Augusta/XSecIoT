@@ -13,7 +13,7 @@ import pandas as pd
 from sklearn.svm import SVC
 
 from firce.artifacts import label_encoder_name
-from firce.ce_model_training import _unsw_clean, train_ce_binary, train_ce_multiclass
+from firce.ce_model_training import train_ce_binary, train_ce_multiclass, unsw_clean
 from firce.classes import derive_mc_label
 from firce.conformalEval.adaptive_sig_ctlr import AdaptiveSignificanceController
 from firce.conformalEval.utils import clone_model
@@ -25,8 +25,8 @@ from firce.runtime.constants import (
     FINAL_LOG_COLUMNS,
     FULL_DROP_COLS,
     GT_LABEL_COL,
-    _label_column,
     get_unsw_rolling_columns,
+    label_column,
 )
 from firce.runtime.monitoring import filter_ce_kwargs
 from firce.runtime.sim_types import SimulationRuntime
@@ -164,8 +164,8 @@ def load_training_frame(config: SimulationConfig) -> pd.DataFrame:
     df_train = df_train.drop(columns='Unnamed: 0', errors='ignore')
 
     if config.is_unsw:
-        df_train = _unsw_clean(clean_data(df_train, config.is_unsw))
-        label_col = _label_column(config.model_type)
+        df_train = unsw_clean(clean_data(df_train, config.is_unsw))
+        label_col = label_column(config.model_type)
         expected_columns = {label_col if col == 'BinLabel' else col for col in FINAL_LOG_COLUMNS}
         extra_features = set(df_train.columns) - expected_columns
         logger.debug('UNSW extra features beyond mandatory set: %s', extra_features)
@@ -260,7 +260,7 @@ def get_rolling_columns(config: SimulationConfig) -> list[str]:
         return get_unsw_rolling_columns(config.model_type)
 
     drop_before_seed = set(get_seed_drop_columns())
-    label_col = _label_column(config.model_type)
+    label_col = label_column(config.model_type)
     return [label_col if col == 'BinLabel' else col for col in FINAL_LOG_COLUMNS if col not in drop_before_seed]
 
 
@@ -296,7 +296,7 @@ def build_seed_frame(
     rolling_cols = get_rolling_logger_columns(config)
 
     seed_df = train_df.tail(config.max_rows).copy().drop(columns=drop_before_seed, errors='ignore')
-    label_col = _label_column(config.model_type)
+    label_col = label_column(config.model_type)
     label_values = seed_df[label_col] if label_col in seed_df.columns else None
     seed_df = seed_df.reindex(columns=rolling_cols)
     if label_values is not None and GT_LABEL_COL in rolling_cols:
@@ -447,7 +447,7 @@ def build_runtime_monitor(
         else x_scaled
     )
 
-    y_train = train_df[_label_column(config.model_type)]
+    y_train = train_df[label_column(config.model_type)]
 
     monitor_model = _build_monitor_model(
         config=config,

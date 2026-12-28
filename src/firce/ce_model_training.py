@@ -198,7 +198,7 @@ class SupportsPredict(Protocol):
         raise NotImplementedError
 
 
-def _unsw_clean(df: pd.DataFrame) -> pd.DataFrame:
+def unsw_clean(df: pd.DataFrame) -> pd.DataFrame:
     logging.debug('Removing UNSW-specific columns from the dataset')
     return df.drop(columns=UNSW_DROP_COLS, errors='ignore')
 
@@ -266,7 +266,7 @@ def train_ce_binary(
                 )
         else:
             logger.debug("'BinLabel' already present; skipping mapping from 'Label'.")
-        df = _unsw_clean(df)
+        df = unsw_clean(df)
         extra_features = set(df.columns) - set(FINAL_LOG_COLUMNS)
         logger.debug(f'UNSW features extra ontop of mandatory: {extra_features}')
         if len(extra_features) > 0:
@@ -581,7 +581,7 @@ def train_ce_multiclass(
                 )
             logger.info("Using UNSW dataset format: mapping 'Attack' to multiclass 'MC_Label'")
             df['MC_Label'] = df['Attack']
-        df = _unsw_clean(df)
+        df = unsw_clean(df)
     elif 'MC_Label' not in df.columns:
         raise ValueError(
             f"Dataset must contain an 'MC_Label' column for multiclass training. Columns found: {df.columns.tolist()}"

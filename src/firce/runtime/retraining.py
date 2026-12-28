@@ -9,7 +9,7 @@ import pandas as pd
 from firce.artifacts import load_artifacts
 from firce.ce_model_training import train_ce_binary, train_ce_multiclass
 from firce.runtime.bootstrap import SimulationRuntime
-from firce.runtime.constants import FULL_DROP_COLS, GT_LABEL_COL, _label_column
+from firce.runtime.constants import FULL_DROP_COLS, GT_LABEL_COL, label_column
 from firce.runtime.guarded import apply_guarded_policy, install_artifacts, split_holdout
 from firce.utils.circular_logger import CircularDequeLogger
 from firce.utils.config import ModelType
@@ -102,7 +102,7 @@ def _load_retraining_frame(runtime: SimulationRuntime) -> pd.DataFrame:
             len(df_log),
         )
 
-    label_col = _label_column(runtime.config.model_type)
+    label_col = label_column(runtime.config.model_type)
     values = df_log[label_col]
     logger.debug('[pre-clean] %s dtype=%s, n_rows=%d', label_col, values.dtype, len(values))
     logger.debug(
@@ -199,7 +199,7 @@ def _fit_monitor_on_retrained_data(
     else:
         x_monitor = x_scaled
 
-    label_col = _label_column(runtime.config.model_type)
+    label_col = label_column(runtime.config.model_type)
     y = clean_df[label_col]
 
     if y.nunique() < 2:

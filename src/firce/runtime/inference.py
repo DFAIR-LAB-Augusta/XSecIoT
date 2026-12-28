@@ -23,8 +23,8 @@ from firce.runtime.constants import (
     GT_LABEL_COL,
     PRED_THRESHOLD,
     ROLLING_COLS,
-    _label_column,
     get_unsw_rolling_columns,
+    label_column,
 )
 from firce.runtime.retraining import retrain_runtime
 from firce.utils.circular_logger import CircularDequeLogger
@@ -158,9 +158,6 @@ def predict_row(
     raise TypeError(f'Unsupported model type for prediction: {type(model)}')
 
 
-logger = logging.getLogger(__name__)
-
-
 def process_chunk(
     runtime: SimulationRuntime,
     chunk: pd.DataFrame,
@@ -217,7 +214,7 @@ def _prepare_chunk(
     clean_chunk = clean_data(chunk, config.is_unsw)
     logger.debug('Chunk has %d columns post-cleaning', len(clean_chunk.columns))
 
-    label_col = _label_column(runtime.config.model_type)
+    label_col = label_column(runtime.config.model_type)
     ground_truth = clean_chunk[label_col].reset_index(drop=True) if label_col in clean_chunk.columns else None
 
     if label_col in clean_chunk.columns:
@@ -436,7 +433,7 @@ def _append_unsw_row(
     allowed = get_unsw_rolling_columns(runtime.config.model_type)
     if runtime.config.guarded:
         allowed = [*allowed, GT_LABEL_COL]
-    label_col = _label_column(runtime.config.model_type)
+    label_col = label_column(runtime.config.model_type)
     logger_obj = runtime.rolling
 
     if (

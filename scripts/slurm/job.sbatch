@@ -24,18 +24,14 @@ SWEEP_ARGS=()
 IFS=, read -ra SEEDS <<<"$SEEDS_CSV"
 TASK="${SLURM_ARRAY_TASK_ID:-0}"
 case "$PROFILE" in
-  d2-sweep)
+  d2-sweep|guarded-sweep)
     # Task id = source index * seeds + seed index; each task owns its own working directory.
     SOURCE="${D2_SOURCES[$((TASK / ${#SEEDS[@]}))]}"
     SEED="${SEEDS[$((TASK % ${#SEEDS[@]}))]}"
     WORKDIR="datasets/RG3_derived/sim_runs/$PROFILE-$RUN_PREFIX/${SOURCE}_seed${SEED}"
-    SWEEP_ARGS=(--source "$SOURCE" --seed "$SEED" --workdir "$WORKDIR")
-    ;;
-  guarded-sweep)
-    SOURCE="${D2_SOURCES[$((TASK / ${#SEEDS[@]}))]}"
-    SEED="${SEEDS[$((TASK % ${#SEEDS[@]}))]}"
-    WORKDIR="datasets/RG3_derived/sim_runs/$PROFILE-$RUN_PREFIX/${SOURCE}_seed${SEED}"
-    SWEEP_ARGS=(--source "$SOURCE" --seed "$SEED" --workdir "$WORKDIR" --guarded)
+    GUARDED_ARGS=()
+    [[ "$PROFILE" == guarded-sweep ]] && GUARDED_ARGS=(--guarded)
+    SWEEP_ARGS=(--source "$SOURCE" --seed "$SEED" --workdir "$WORKDIR" ${GUARDED_ARGS[@]+"${GUARDED_ARGS[@]}"})
     ;;
   tau-sweep)
     TAU="${TAU_DRIFT[$((TASK / ${#SEEDS[@]}))]}"
