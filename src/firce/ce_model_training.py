@@ -44,9 +44,9 @@ from torch.utils.data import DataLoader, Subset, TensorDataset
 
 from firce.artifacts import label_encoder_name, model_name, pca_name, scaler_name
 from firce.classes import BINARY_LABEL_MAP, derive_mc_label
+from firce.columns import GT_LABEL_COL
 from firce.models.feedforward_binary import FeedForwardBinary
 from firce.models.feedforward_multiclass import FeedForwardMulticlass
-from firce.runtime.constants import GT_LABEL_COL
 from firce.utils.config import ModelType, ModelVariant, SimulationConfig
 from firce.utils.perf_stats import PerformanceStats
 from fire.preprocessing import clean_data

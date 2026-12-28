@@ -1,3 +1,4 @@
+from firce.columns import GT_LABEL_COL as GT_LABEL_COL
 from firce.utils.config import ModelType
 
 
@@ -6,8 +7,6 @@ def _label_column(model_type: ModelType) -> str:
     return 'BinLabel' if model_type == ModelType.BINARY else 'MC_Label'
 
 
-GT_LABEL_COL: str = '_ground_truth_label'
-"""Rolling-log column holding the true label; read only by guarded scoring, never a feature."""
 PRED_THRESHOLD: float = 0.5
 DROP_COLS: list[str] = [
     'Label',
