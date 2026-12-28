@@ -435,9 +435,9 @@ def test_explicit_run_prefix_names_sweep_submit(profile):
 def test_run_sim_guarded_appends_flag_to_every_call(tmp_path):
     result, calls = run_sim(tmp_path, '--guarded')
     assert result.returncode == 0, result.stderr
-    assert len(calls) == 375
+    assert len(calls) == 300
     assert all('--guarded' in argv for _, argv in calls)
-    assert {argv[argv.index('--ceType') + 1] for _, argv in calls} == {'ice', 'approx_cce', 'cce', 'approx_tce', 'none'}
+    assert {argv[argv.index('--ceType') + 1] for _, argv in calls} == {'ice', 'approx_cce', 'cce', 'approx_tce'}
     assert {argv[argv.index('--runNum') + 1] for _, argv in calls} == {'0', '1', '2', '3', '4'}
 
 
@@ -446,5 +446,6 @@ def test_guarded_sweep_tasks_run_guarded_in_their_own_workdirs(tmp_path):
     assert tasks[0][1][0][0].endswith('/guarded-sweep-p/dfair_seed17')
     assert tasks[14][1][0][0].endswith('/guarded-sweep-p/cic_seed117')
     for _, calls in tasks:
-        assert len(calls) == 25
+        assert len(calls) == 20
         assert all('--guarded' in argv for _, argv in calls)
+        assert all('none' not in argv for _, argv in calls)
