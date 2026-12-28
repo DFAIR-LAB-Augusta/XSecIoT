@@ -19,6 +19,7 @@ import torch
 from firce.models.feedforward_binary import FeedForwardBinary
 from firce.models.feedforward_multiclass import FeedForwardMulticlass
 from firce.models.torch_device import pick_device
+from firce.runtime.artifacts import load_artifacts
 
 if TYPE_CHECKING:
     import xgboost as xgb
@@ -97,56 +98,11 @@ def load_simulation_objects(
             - Trained model object
     """
     dataset_name = _get_dataset_name(aggregated_file)
-    if model_type == 'binary':
-        base = os.path.join(os.getcwd(), 'binary_models', dataset_name)
-        scaler_file = os.path.join(base, 'scaler_binary.pkl')
-        pca_file = os.path.join(base, 'pca_binary.pkl')
-        if model_variant != 'feedforward':
-            model_file = os.path.join(base, f'{model_variant}_model_binary.pkl')
-        else:
-            model_file = os.path.join(base, 'feedforward_model_binary.pt')
-    else:
-        base = os.path.join(os.getcwd(), 'multi_class_models', dataset_name)
-        scaler_file = os.path.join(base, 'scaler_multi.pkl')
-        pca_file = os.path.join(base, 'pca_multi.pkl')
-        if model_variant != 'feedforward':
-            model_file = os.path.join(base, f'{model_variant}_model_multi.pkl')
-        else:
-            model_file = os.path.join(base, 'feedforward_model_multi.pt')
-
-    scaler = joblib.load(scaler_file)
-    pca = joblib.load(pca_file) if use_pca else None
-    if model_variant != 'feedforward':
-        model = joblib.load(model_file)
-        return scaler, pca, model
-
-    device = pick_device()
-
-    logger.debug(f'Loading Torch checkpoint from {model_file} to CPU')
-    ckpt = torch.load(model_file, map_location='cpu')
-    input_dim = int(ckpt.get('input_dim'))
-    p_drop = float(ckpt.get('dropout', 0.3))
-    state_dict = ckpt['state_dict']
-
-    if model_type == 'binary':
-        logger.debug(f'Rebuilding FeedForwardBinary(input_dim={input_dim}, p_drop={p_drop})')
-        torch_model = FeedForwardBinary(input_dim=input_dim, p_drop=p_drop)
-    else:
-        num_classes = int(ckpt['num_classes'])
-        logger.debug(
-            f'Rebuilding FeedForwardMulticlass(input_dim={input_dim}, num_classes={num_classes}, p_drop={p_drop})'
-        )
-        torch_model = FeedForwardMulticlass(input_dim=input_dim, num_classes=num_classes, p_drop=p_drop)
-    missing, unexpected = torch_model.load_state_dict(state_dict, strict=False)
-    if missing:
-        logger.debug(f'Missing keys when loading state_dict: {missing}')
-    if unexpected:
-        logger.debug(f'Unexpected keys when loading state_dict: {unexpected}')
-
-    torch_model.to(device)
-    torch_model.eval()
-    logger.debug(f'Torch model ready on device={device}')
-    return scaler, pca, torch_model
+    subdir = 'binary_models' if model_type == 'binary' else 'multi_class_models'
+    base = os.path.join(os.getcwd(), subdir, dataset_name)
+    device = pick_device() if model_variant == 'feedforward' else None
+    scaler, pca, model, _ = load_artifacts(base, model_type, model_variant, use_pca, device)
+    return scaler, pca, model
 
 
 def process_chunk(

@@ -4,13 +4,10 @@ import warnings
 from pathlib import Path
 from typing import Any
 
-import joblib
 import pandas as pd
-import torch
 
 from firce.ce_model_training import train_ce_binary, train_ce_multiclass
-from firce.models.feedforward_binary import FeedForwardBinary
-from firce.models.feedforward_multiclass import FeedForwardMulticlass
+from firce.runtime.artifacts import load_artifacts
 from firce.runtime.bootstrap import SimulationRuntime
 from firce.runtime.constants import FULL_DROP_COLS, GT_LABEL_COL, _label_column
 from firce.runtime.guarded import apply_guarded_policy, install_artifacts, split_holdout
@@ -172,33 +169,8 @@ def _load_retrained_artifacts(
     Returns:
         Tuple of scaler, pca, model, and label encoder (None for binary).
     """
-    suffix = 'binary' if runtime.config.model_type == ModelType.BINARY else 'multi'
-    scaler = joblib.load(model_dir / f'scaler_{suffix}.pkl')
-    pca = joblib.load(model_dir / f'pca_{suffix}.pkl') if runtime.config.use_pca else None
-    label_encoder = (
-        joblib.load(model_dir / 'label_encoder_multi.pkl') if runtime.config.model_type == ModelType.MULTI else None
-    )
-
-    if runtime.config.model_variant.value == 'feedforward':
-        ckpt_path = model_dir / f'feedforward_model_{suffix}.pt'
-        logger.debug('Loading Torch feedforward model from %s', ckpt_path)
-        checkpoint = torch.load(ckpt_path, map_location='cpu')
-        input_dim = int(checkpoint.get('input_dim'))
-        p_drop = float(checkpoint.get('dropout', 0.3))
-        state_dict = checkpoint['state_dict']
-
-        if runtime.config.model_type == ModelType.BINARY:
-            model = FeedForwardBinary(input_dim=input_dim, p_drop=p_drop)
-        else:
-            num_classes = int(checkpoint['num_classes'])
-            model = FeedForwardMulticlass(input_dim=input_dim, num_classes=num_classes, p_drop=p_drop)
-        model.load_state_dict(state_dict, strict=False)
-        model.to(runtime.config.device)
-        model.eval()
-    else:
-        model = joblib.load(model_dir / f'{runtime.config.model_variant.value}_model_{suffix}.pkl')
-
-    return scaler, pca, model, label_encoder
+    cfg = runtime.config
+    return load_artifacts(model_dir, cfg.model_type, cfg.model_variant, cfg.use_pca, cfg.device)
 
 
 def _fit_monitor_on_retrained_data(

@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from firce.classes import derive_mc_label
+from firce.classes import derive_mc_label, to_binary_label
 from firce.drift_monitor.conformal_monitor import ConformalDriftMonitor
 from firce.models.feedforward_binary import FeedForwardBinary
 from firce.models.feedforward_multiclass import FeedForwardMulticlass
@@ -489,29 +489,7 @@ def _coerce_binary_label(value: object) -> int:
     Raises:
         ValueError: If label cannot be coerced to 0 or 1.
     """
-    if isinstance(value, str):
-        label_map = {
-            'BENIGN': 0,
-            'Benign': 0,
-            'benign': 0,
-            'NORMAL': 0,
-            'Normal': 0,
-            'normal': 0,
-            '0': 0,
-            'ATTACK': 1,
-            'Attack': 1,
-            'attack': 1,
-            'MALICIOUS': 1,
-            'Malicious': 1,
-            'malicious': 1,
-            '1': 1,
-        }
-        value = label_map.get(value, value)
-
-    numeric = pd.to_numeric(pd.Series([value]), errors='coerce').iloc[0]
-    if pd.isna(numeric) or numeric not in (0, 1):
-        raise ValueError(f'[rolling] Bad BinLabel before append: raw={value!r} -> coerced={numeric}')
-    return int(numeric)
+    return to_binary_label(value)
 
 
 def _detect_chunk_drift(
