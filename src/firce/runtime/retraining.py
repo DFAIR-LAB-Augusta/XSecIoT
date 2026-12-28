@@ -6,8 +6,8 @@ from typing import Any
 
 import pandas as pd
 
+from firce.artifacts import load_artifacts
 from firce.ce_model_training import train_ce_binary, train_ce_multiclass
-from firce.runtime.artifacts import load_artifacts
 from firce.runtime.bootstrap import SimulationRuntime
 from firce.runtime.constants import FULL_DROP_COLS, GT_LABEL_COL, _label_column
 from firce.runtime.guarded import apply_guarded_policy, install_artifacts, split_holdout

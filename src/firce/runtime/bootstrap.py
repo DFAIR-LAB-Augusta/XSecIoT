@@ -12,6 +12,7 @@ import pandas as pd
 
 from sklearn.svm import SVC
 
+from firce.artifacts import label_encoder_name
 from firce.ce_model_training import _unsw_clean, train_ce_binary, train_ce_multiclass
 from firce.classes import derive_mc_label
 from firce.conformalEval.adaptive_sig_ctlr import AdaptiveSignificanceController
@@ -20,7 +21,6 @@ from firce.drift_monitor.factory import build_monitor
 from firce.models.mlp_ce import MLP_CE
 from firce.models.mlp_ce_multiclass import MLPCEMulticlass
 from firce.novelty.llm_reporting import create_local_llm_backend
-from firce.runtime.artifacts import label_encoder_name
 from firce.runtime.constants import (
     FINAL_LOG_COLUMNS,
     FULL_DROP_COLS,

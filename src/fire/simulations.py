@@ -19,7 +19,7 @@ import torch
 from firce.models.feedforward_binary import FeedForwardBinary
 from firce.models.feedforward_multiclass import FeedForwardMulticlass
 from firce.models.torch_device import pick_device
-from firce.runtime.artifacts import load_artifacts
+from firce.artifacts import load_artifacts
 
 if TYPE_CHECKING:
     import xgboost as xgb

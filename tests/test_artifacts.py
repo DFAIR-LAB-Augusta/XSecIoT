@@ -5,10 +5,10 @@ import torch
 
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 
+from firce.artifacts import load_artifacts, model_name, pca_name, scaler_name
 from firce.classes import to_binary_label
 from firce.models.feedforward_binary import FeedForwardBinary
 from firce.models.feedforward_multiclass import FeedForwardMulticlass
-from firce.runtime.artifacts import load_artifacts, model_name, pca_name, scaler_name
 from firce.utils.config import ModelType
 
 CPU = torch.device('cpu')
