@@ -13,14 +13,14 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from firce.classes import DEFAULT_HELD_OUT, KNOWN_CLASSES, canonicalize_label
-from firce.experiments.presets import RG3_TIMESTAMP_FORMAT
+from firce.experiments.paths import RG3_TIMESTAMP_FORMAT
 from firce.experiments.rg3_manifest import load_device_map, load_manifest
 from firce.experiments.split import SplitResult
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from firce.experiments.presets import DatasetPreset
+    from firce.experiments.preset_types import DatasetPreset
     from firce.experiments.rg3_manifest import DeviceMap, RG3Manifest, SessionEntry
 
 LOADED_SPLITS = ('train', 'calibration', 'known_eval', 'heldout_eval')

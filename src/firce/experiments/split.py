@@ -4,32 +4,21 @@ from __future__ import annotations
 
 import logging
 
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
 from firce.classes import derive_mc_label
+from firce.experiments.preset_types import SplitResult as SplitResult
 
 if TYPE_CHECKING:
-    from firce.experiments.presets import DatasetPreset
+    from firce.experiments.preset_types import DatasetPreset
 
 logger = logging.getLogger(__name__)
 
 MIN_VAL_ROWS = 100
 STRATIFIED_VAL_FRAC = 0.2
-
-
-@dataclass(frozen=True)
-class SplitResult:
-    """Train, val and stream partitions plus how val was chosen ('block' or 'stratified') and, for RG3, the ground-truth attempts of the stream sessions."""
-
-    train: pd.DataFrame
-    val: pd.DataFrame
-    stream: pd.DataFrame
-    val_strategy: str = 'block'
-    gt_windows: pd.DataFrame | None = None
 
 
 def split_device_time_blocks(

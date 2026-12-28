@@ -9,7 +9,7 @@ from pathlib import Path
 
 import tomllib
 
-from firce.experiments.presets import REPO_ROOT
+from firce.experiments.paths import REPO_ROOT
 
 SPLITS = ('train', 'calibration', 'known_eval', 'heldout_eval', 'pending')
 CHANGE_POINT_KINDS = ('benign',)

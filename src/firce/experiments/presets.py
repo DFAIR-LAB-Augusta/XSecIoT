@@ -2,51 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from firce.classes import DEFAULT_HELD_OUT
+from firce.experiments.paths import REPO_ROOT as REPO_ROOT
+from firce.experiments.paths import RG3_TIMESTAMP_FORMAT as RG3_TIMESTAMP_FORMAT
+from firce.experiments.preset_types import DatasetPreset as DatasetPreset
+from firce.experiments.preset_types import LoadedDataset as LoadedDataset
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from pathlib import Path
 
-    import pandas as pd
-
-    from firce.experiments.split import SplitResult
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-RG3_TIMESTAMP_FORMAT = '%Y-%m-%d %H:%M:%S.%f'
-
-
-@dataclass(frozen=True)
-class LoadedDataset:
-    """What a preset loader returns: the data its splitter and describe hooks take, plus change points and session days."""
-
-    data: Any
-    change_points: pd.DataFrame | None = None
-    session_days: dict[str, str] | None = None
-
-
-@dataclass(frozen=True)
-class DatasetPreset:
-    """Dataset location and column conventions for an experiment run."""
-
-    name: str
-    path: str
-    label_column: str
-    held_out: tuple[str, ...]
-    timestamp_format: str
-    device_column: str
-    loader: Callable[[DatasetPreset], LoadedDataset] | None = None
-    splitter: Callable[[Any, DatasetPreset, int], SplitResult] | None = None
-    describe: Callable[[Any], dict[str, Any]] | None = None
-    protected_root: Callable[[DatasetPreset], Path] | None = None
-
-    @property
-    def resolved_path(self) -> Path:
-        """Dataset path resolved against the repository root, independent of the cwd."""
-        return REPO_ROOT / self.path
+    from firce.experiments.preset_types import SplitResult
 
 
 def _rg3_loader(preset: DatasetPreset) -> LoadedDataset:
