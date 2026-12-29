@@ -9,7 +9,7 @@ import sys
 
 from pathlib import Path
 
-from firce.experiments.driver import run_experiment
+from firce.experiments.driver import ExperimentOptions, run_experiment
 from firce.experiments.presets import PRESETS
 
 
@@ -27,6 +27,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--studyB', action='store_true', help='Explanation latency and stability')
     parser.add_argument('--studyBSamples', type=int, default=50)
     parser.add_argument('--studyBExplainer', choices=['shap', 'lime', 'both'], default='shap')
+    parser.add_argument(
+        '--studyBNoiseScales',
+        type=float,
+        nargs='+',
+        default=[0.05, 0.1, 0.25],
+        help='Study B noise scales s (sigma = s x train std)',
+    )
     parser.add_argument('--studyC', action='store_true', help='Template (and LLM) reports')
     parser.add_argument('--noveltyLlmBackendType', default=None)
     parser.add_argument('--noveltyLlmModelPath', default=None)
@@ -58,10 +65,7 @@ def main(argv: list[str] | None = None) -> None:
     preset = PRESETS[args.preset]
     if args.dataPath is not None:
         preset = dataclasses.replace(preset, path=str(args.dataPath.resolve()))
-    run_dir = run_experiment(
-        preset,
-        args.seeds,
-        args.out,
+    options = ExperimentOptions(
         held_out=args.heldOut,
         model_variant=args.modelVariant,
         ce_type=args.ceType,
@@ -70,12 +74,14 @@ def main(argv: list[str] | None = None) -> None:
         study_c=args.studyC,
         study_b_samples=args.studyBSamples,
         study_b_explainer=args.studyBExplainer,
+        study_b_noise_scales=tuple(args.studyBNoiseScales),
         llm_backend_type=args.noveltyLlmBackendType,
         llm_model_path=args.noveltyLlmModelPath,
-        llm_models=args.noveltyLlmModels,
-        llm_strategies=args.noveltyPromptStrategies or ['zero_shot'],
+        llm_models=tuple(args.noveltyLlmModels),
+        llm_strategies=tuple(args.noveltyPromptStrategies or ['zero_shot']),
         run_id=args.runId,
     )
+    run_dir = run_experiment(preset, args.seeds, args.out, options)
     config = json.loads((run_dir / 'config.json').read_text())
     if config.get('provisional'):
         print(

@@ -8,8 +8,10 @@ import pytest
 from sklearn.tree import DecisionTreeClassifier
 
 from fire.models import (
+    _binary_table,
     _explain_with_lime,
     _explain_with_shap,
+    _multi_table,
     _parse_args,
     run_binary_classification,
     run_multiclass_classification,
@@ -184,3 +186,47 @@ def test_run_binary_classification_writes_expected_artifacts(tmp_path, monkeypat
     ):
         assert (models_dir / filename).exists(), filename
     assert not (models_dir / 'pca_binary.pkl').exists()
+
+
+def _table_params(table):
+    return {
+        name: (spec.filename, type(spec.estimator).__name__, spec.estimator.get_params())
+        for name, spec in table.items()
+    }
+
+
+def test_binary_estimator_table_is_pinned():
+    table = _table_params(_binary_table())
+    assert list(table) == ['rf', 'knn', 'dt', 'svm']
+    assert [v[0] for v in table.values()] == [
+        'rf_model_binary.pkl',
+        'knn_model_binary.pkl',
+        'dt_model_binary.pkl',
+        'svm_model_binary.pkl',
+    ]
+    assert table['rf'][1] == 'RandomForestClassifier'
+    assert table['rf'][2]['random_state'] == 42
+    assert table['knn'][1] == 'KNeighborsClassifier'
+    assert table['knn'][2]['n_neighbors'] == 5
+    assert table['dt'][1] == 'DecisionTreeClassifier'
+    assert table['dt'][2]['random_state'] == 42
+    svm = table['svm'][2]
+    assert table['svm'][1] == 'SVC'
+    assert (svm['kernel'], svm['C'], svm['random_state'], svm['probability']) == ('poly', 1, 0, True)
+
+
+def test_multi_estimator_table_is_pinned():
+    table = _table_params(_multi_table())
+    assert list(table) == ['rf', 'knn', 'dt', 'svm']
+    assert [v[0] for v in table.values()] == [
+        'random_forest_multi.pkl',
+        'knearest_multi.pkl',
+        'decision_tree_multi.pkl',
+        'svm_multi.pkl',
+    ]
+    assert table['rf'][2]['random_state'] == 42
+    assert table['knn'][2]['n_neighbors'] == 4
+    assert table['dt'][2]['max_depth'] == 54
+    assert table['dt'][2]['random_state'] is None
+    svm = table['svm'][2]
+    assert (svm['kernel'], svm['C'], svm['gamma'], svm['random_state'], svm['probability']) == ('rbf', 1, 0.1, 0, True)

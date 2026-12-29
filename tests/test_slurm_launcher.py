@@ -423,3 +423,29 @@ def test_same_day_sweep_submits_get_distinct_workdirs(tmp_path, profile):
 def test_default_prefix_keeps_profile_for_non_sweeps(tmp_path):
     (cmd,) = lines(dry_run('study-c-llm', env=date_stub(tmp_path, '20261222-090000')))
     assert ' study-c-llm-20261222-090000 ' in cmd
+
+
+@pytest.mark.parametrize('profile', ['d2-sweep', 'tau-sweep', 'guarded-sweep'])
+def test_explicit_run_prefix_names_sweep_submit(profile):
+    (cmd,) = lines(dry_run('--runPrefix', 'mine', profile))
+    args = shlex.split(cmd)
+    assert args[args.index('scripts/slurm/job.sbatch') + 2] == 'mine'
+
+
+def test_run_sim_guarded_appends_flag_to_every_call(tmp_path):
+    result, calls = run_sim(tmp_path, '--guarded')
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 300
+    assert all('--guarded' in argv for _, argv in calls)
+    assert {argv[argv.index('--ceType') + 1] for _, argv in calls} == {'ice', 'approx_cce', 'cce', 'approx_tce'}
+    assert {argv[argv.index('--runNum') + 1] for _, argv in calls} == {'0', '1', '2', '3', '4'}
+
+
+def test_guarded_sweep_tasks_run_guarded_in_their_own_workdirs(tmp_path):
+    tasks = sweep_tasks(tmp_path, 'guarded-sweep', 'p', 15)
+    assert tasks[0][1][0][0].endswith('/guarded-sweep-p/dfair_seed17')
+    assert tasks[14][1][0][0].endswith('/guarded-sweep-p/cic_seed117')
+    for _, calls in tasks:
+        assert len(calls) == 20
+        assert all('--guarded' in argv for _, argv in calls)
+        assert all('none' not in argv for _, argv in calls)

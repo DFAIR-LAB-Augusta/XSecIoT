@@ -125,11 +125,11 @@ def test_experiment_scoring_provenance_never_reaches_the_model(flows, tmp_path):
 
 
 def test_experiment_scoring_driver_train_csv_has_no_provenance(flows, tmp_path):
-    from firce.experiments.driver import run_experiment
+    from firce.experiments.driver import ExperimentOptions, run_experiment
 
     csv = tmp_path / 'flows.csv'
     flows.assign(provenance='supported').to_csv(csv, index=False)
     preset = DatasetPreset('toy', str(csv), 'Label', (HELD_OUT,), '%d-%m-%Y %H:%M', 'device_id')
-    run_dir = run_experiment(preset, [0], tmp_path / 'out', model_variant='dt')
+    run_dir = run_experiment(preset, [0], tmp_path / 'out', ExperimentOptions(model_variant='dt'))
     train_csv = next(run_dir.glob('seed_0/work/CETrain/train.csv'))
     assert 'provenance' not in pd.read_csv(train_csv, nrows=1).columns

@@ -18,7 +18,7 @@ def main() -> None:
     args = parse_sim_args()
 
     try:
-        config = _build_config_from_args(args)
+        config = build_config_from_args(args)
     except ValidationError as exc:
         logger.error('%s', exc)
         raise
@@ -28,7 +28,7 @@ def main() -> None:
     _run_pipeline(config)
 
 
-def _build_config_from_args(args) -> SimulationConfig:
+def build_config_from_args(args) -> SimulationConfig:
     """
     Build the simulation configuration from parsed arguments.
 
@@ -45,6 +45,9 @@ def _build_config_from_args(args) -> SimulationConfig:
         chunk_size=args.chunk_size,
         debug=args.debug,
         drift_threshold=args.driftThreshold,
+        guarded=args.guarded,
+        guarded_holdout=args.guardedHoldout,
+        guarded_delta=args.guardedDelta,
         flows_path=args.flows_file,
         held_out=tuple(args.heldOut),
         is_unsw=args.unsw,

@@ -4,15 +4,13 @@ import warnings
 from pathlib import Path
 from typing import Any
 
-import joblib
 import pandas as pd
-import torch
 
+from firce.artifacts import load_artifacts
 from firce.ce_model_training import train_ce_binary, train_ce_multiclass
-from firce.models.feedforward_binary import FeedForwardBinary
-from firce.models.feedforward_multiclass import FeedForwardMulticlass
 from firce.runtime.bootstrap import SimulationRuntime
-from firce.runtime.constants import FULL_DROP_COLS, _label_column
+from firce.runtime.constants import FULL_DROP_COLS, GT_LABEL_COL, label_column
+from firce.runtime.guarded import apply_guarded_policy, install_artifacts, split_holdout
 from firce.utils.circular_logger import CircularDequeLogger
 from firce.utils.config import ModelType
 from fire.preprocessing import clean_data
@@ -39,29 +37,46 @@ def retrain_runtime(runtime: SimulationRuntime) -> None:
     if runtime.config.is_unsw:
         df_log = _prune_unsw_retraining_frame(df_log)
 
+    df_fit, df_holdout = (df_log, None)
+    if runtime.config.guarded:
+        df_fit, df_holdout = split_holdout(df_log, runtime.config.guarded_holdout)
+    model_dir = _train_candidate(runtime, df_fit)
+    candidate = _load_retrained_artifacts(runtime, model_dir)
+
+    if df_holdout is None:
+        install_artifacts(runtime, candidate)
+    elif not apply_guarded_policy(runtime, candidate, df_holdout):
+        return
+
+    _fit_monitor_on_retrained_data(runtime, df_log)
+
+
+def _train_candidate(runtime: SimulationRuntime, df_fit: pd.DataFrame) -> Path:
+    """
+    Train retrained artifacts on the given frame.
+
+    Args:
+        runtime: Mutable simulation runtime.
+        df_fit: Frame to train on.
+
+    Returns:
+        Directory containing the trained artifacts.
+    """
+    df_fit = df_fit.drop(columns=[GT_LABEL_COL], errors='ignore')
     if runtime.config.model_type == ModelType.BINARY:
-        model_dir = train_ce_binary(
+        return train_ce_binary(
             runtime.config,
             runtime.config.log_path.as_posix(),
             runtime.perf_stats,
-            df_log,
+            df_fit,
         )
-    else:
-        model_dir = train_ce_multiclass(
-            runtime.config,
-            runtime.config.log_path.as_posix(),
-            variant=runtime.config.model_variant,
-            use_pca=runtime.config.use_pca,
-            df_log=df_log,
-        )
-
-    scaler, pca, model, label_encoder = _load_retrained_artifacts(runtime, model_dir)
-    runtime.scaler = scaler
-    runtime.pca = pca
-    runtime.model = model
-    runtime.label_encoder = label_encoder
-
-    _fit_monitor_on_retrained_data(runtime, df_log)
+    return train_ce_multiclass(
+        runtime.config,
+        runtime.config.log_path.as_posix(),
+        variant=runtime.config.model_variant,
+        use_pca=runtime.config.use_pca,
+        df_log=df_fit,
+    )
 
 
 def _load_retraining_frame(runtime: SimulationRuntime) -> pd.DataFrame:
@@ -87,7 +102,7 @@ def _load_retraining_frame(runtime: SimulationRuntime) -> pd.DataFrame:
             len(df_log),
         )
 
-    label_col = _label_column(runtime.config.model_type)
+    label_col = label_column(runtime.config.model_type)
     values = df_log[label_col]
     logger.debug('[pre-clean] %s dtype=%s, n_rows=%d', label_col, values.dtype, len(values))
     logger.debug(
@@ -136,7 +151,7 @@ def _prune_unsw_retraining_frame(df_log: pd.DataFrame) -> pd.DataFrame:
         'fwd_iat_tot',
         'bwd_iat_tot',
     ]
-    to_drop = set(df_log.columns) - set(ce_columns) - {'Label', 'BinLabel', 'MC_Label', 'Attack'}
+    to_drop = set(df_log.columns) - set(ce_columns) - {'Label', 'BinLabel', 'MC_Label', 'Attack', GT_LABEL_COL}
     return df_log.drop(columns=list(to_drop))
 
 
@@ -154,33 +169,8 @@ def _load_retrained_artifacts(
     Returns:
         Tuple of scaler, pca, model, and label encoder (None for binary).
     """
-    suffix = 'binary' if runtime.config.model_type == ModelType.BINARY else 'multi'
-    scaler = joblib.load(model_dir / f'scaler_{suffix}.pkl')
-    pca = joblib.load(model_dir / f'pca_{suffix}.pkl') if runtime.config.use_pca else None
-    label_encoder = (
-        joblib.load(model_dir / 'label_encoder_multi.pkl') if runtime.config.model_type == ModelType.MULTI else None
-    )
-
-    if runtime.config.model_variant.value == 'feedforward':
-        ckpt_path = model_dir / f'feedforward_model_{suffix}.pt'
-        logger.debug('Loading Torch feedforward model from %s', ckpt_path)
-        checkpoint = torch.load(ckpt_path, map_location='cpu')
-        input_dim = int(checkpoint.get('input_dim'))
-        p_drop = float(checkpoint.get('dropout', 0.3))
-        state_dict = checkpoint['state_dict']
-
-        if runtime.config.model_type == ModelType.BINARY:
-            model = FeedForwardBinary(input_dim=input_dim, p_drop=p_drop)
-        else:
-            num_classes = int(checkpoint['num_classes'])
-            model = FeedForwardMulticlass(input_dim=input_dim, num_classes=num_classes, p_drop=p_drop)
-        model.load_state_dict(state_dict, strict=False)
-        model.to(runtime.config.device)
-        model.eval()
-    else:
-        model = joblib.load(model_dir / f'{runtime.config.model_variant.value}_model_{suffix}.pkl')
-
-    return scaler, pca, model, label_encoder
+    cfg = runtime.config
+    return load_artifacts(model_dir, cfg.model_type, cfg.model_variant, cfg.use_pca, cfg.device)
 
 
 def _fit_monitor_on_retrained_data(
@@ -194,7 +184,7 @@ def _fit_monitor_on_retrained_data(
         runtime: Mutable simulation runtime.
         df_log: Retraining dataframe.
     """
-    clean_df = clean_data(df_log, runtime.config.is_unsw)
+    clean_df = clean_data(df_log.drop(columns=[GT_LABEL_COL], errors='ignore'), runtime.config.is_unsw)
     x_df = preprocess_chunk(clean_df, FULL_DROP_COLS).select_dtypes(include=['number'])
 
     with warnings.catch_warnings():
@@ -209,7 +199,7 @@ def _fit_monitor_on_retrained_data(
     else:
         x_monitor = x_scaled
 
-    label_col = _label_column(runtime.config.model_type)
+    label_col = label_column(runtime.config.model_type)
     y = clean_df[label_col]
 
     if y.nunique() < 2:

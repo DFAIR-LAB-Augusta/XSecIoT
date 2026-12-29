@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from firce.experiments.study_bc import run_llm_arms, score_study_c_records, summarize_study_c
+from firce.experiments.study_bc import arm_name, run_llm_arms, score_study_c_records, summarize_study_c
 
 LABELS = ['Benign', 'TCPAttack', 'UDPAttack', 'HTTPAttack']
 FEATURES = ['flow_duration', 'tot_fwd_pkts', 'tot_bwd_pkts', 'totlen_fwd_pkts', 'totlen_bwd_pkts', 'flow_pkts_s']
@@ -43,7 +43,7 @@ class StubBackend:
 def _arms(*pairs):
     return [
         {
-            'arm': f'{model}:{strategy}',
+            'arm': arm_name(model, strategy),
             'model': model,
             'strategy': strategy,
             'hub_id': 'x',
@@ -89,7 +89,7 @@ def test_scores_and_summary_count_each_arm(tmp_path):
     scored = score_study_c_records(records, range(4), stream, None, KNOWN, ['Held'])
     summary = summarize_study_c(scored, records)
 
-    assert set(summary) == {'template', 'llm'}
+    assert set(summary) == {'template', 'llm', 'consistency'}
     assert summary['template']['n_rows'] == 4
     zero, cot = summary['llm']['m1:zero_shot'], summary['llm']['m1:cot']
     assert zero['n_rows'] == cot['n_rows'] == 4
@@ -277,7 +277,7 @@ def test_llm_flag_without_study_c_exits_with_error(flag, value, monkeypatch, cap
 
 
 def test_run_experiment_refuses_legacy_backend_with_manifest_models(tmp_path, monkeypatch):
-    from firce.experiments.driver import run_experiment
+    from firce.experiments.driver import ExperimentOptions, run_experiment
     from firce.experiments.presets import PRESETS
 
     def fail(*args, **kwargs):
@@ -286,7 +286,8 @@ def test_run_experiment_refuses_legacy_backend_with_manifest_models(tmp_path, mo
     monkeypatch.setattr('firce.novelty.llm_reporting.create_local_llm_backend', fail)
     out = tmp_path / 'out'
     with pytest.raises(ValueError, match=r'llm_backend_type.*llm_models|llm_models.*llm_backend_type'):
-        run_experiment(PRESETS['dfair'], [0], out, study_c=True, llm_backend_type='transformers', llm_models=['tiny'])
+        options = ExperimentOptions(study_c=True, llm_backend_type='transformers', llm_models=['tiny'])
+        run_experiment(PRESETS['dfair'], [0], out, options)
     assert not out.exists()
 
 

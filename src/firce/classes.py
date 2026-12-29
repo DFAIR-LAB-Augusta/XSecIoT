@@ -81,3 +81,45 @@ def derive_mc_label(
     if drop_held_out and held_out:
         out = out.loc[~out['MC_Label'].isin(held_out)].reset_index(drop=True)
     return out
+
+
+BINARY_LABEL_MAP: dict[str, int] = {
+    'BENIGN': 0,
+    'Benign': 0,
+    'benign': 0,
+    'NORMAL': 0,
+    'Normal': 0,
+    'normal': 0,
+    '0': 0,
+    'ATTACK': 1,
+    'Attack': 1,
+    'attack': 1,
+    'MALICIOUS': 1,
+    'Malicious': 1,
+    'malicious': 1,
+    '1': 1,
+}
+
+
+def to_binary_label(value: object) -> int:
+    """
+    Coerce a raw binary label into integer 0 or 1.
+
+    Args:
+        value: Raw label value.
+
+    Returns:
+        Integer binary label.
+
+    Raises:
+        ValueError: If label cannot be coerced to 0 or 1.
+    """
+    import pandas as pd
+
+    if isinstance(value, str):
+        value = BINARY_LABEL_MAP.get(value, value)
+
+    numeric = pd.to_numeric(pd.Series([value]), errors='coerce').iloc[0]
+    if pd.isna(numeric) or numeric not in (0, 1):
+        raise ValueError(f'[rolling] Bad BinLabel before append: raw={value!r} -> coerced={numeric}')
+    return int(numeric)

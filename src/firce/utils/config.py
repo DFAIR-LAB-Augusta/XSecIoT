@@ -13,17 +13,24 @@ Key benefits over plain dataclasses:
 - Easy serialization with `model_dump()` and `model_dump_json()`.
 """
 
+import re
+
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Annotated, Any, Dict, Optional
 
-import torch
-
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 from firce.classes import CANONICAL_CLASSES
-from firce.models.torch_device import pick_device
-from firce.novelty.decision_rules import NOVELTY_RULES
+from firce.utils.names import NOVELTY_RULES
 
 
 class ModelType(str, Enum):
@@ -126,6 +133,7 @@ class SimulationConfig(BaseModel):
         extra='forbid',
         validate_default=True,
         arbitrary_types_allowed=True,
+        populate_by_name=True,
     )
 
     model_type: ModelType
@@ -162,6 +170,10 @@ class SimulationConfig(BaseModel):
 
     drift_threshold: float = 0.0
 
+    guarded: bool = False
+    guarded_holdout: float = 0.2
+    guarded_delta: float = 0.0
+
     novelty_enabled: bool = False
     novelty_tau: float = 0.6
     novelty_alpha: float = 0.3
@@ -173,7 +185,25 @@ class SimulationConfig(BaseModel):
     novelty_llm_backend_type: Optional[str] = None
     novelty_llm_model_path: Optional[str] = None
 
-    device: torch.device = Field(default_factory=pick_device)
+    device_choice: Any = Field(default=None, alias='device', exclude=True)
+
+    @field_validator('device_choice')
+    @classmethod
+    def _device_choice_well_formed(cls, value: Any) -> Any:
+        """Reject a malformed device at construction; `torch` stays unimported here."""
+        if value is None or (type(value).__module__ == 'torch' and type(value).__name__ == 'device'):
+            return value
+        if isinstance(value, str) and re.fullmatch(r'cpu|mps|cuda(:\d+)?', value):
+            return value
+        raise ValueError(f"device must be None, a torch.device, or 'cpu', 'mps', 'cuda', 'cuda:<index>'; got {value!r}")
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def device(self) -> Annotated[Any, PlainSerializer(str, return_type=str)]:
+        """The resolved `torch.device`; the device smoke test runs on first use, once per process, never at construction."""
+        from firce.models.torch_device import resolve_device
+
+        return resolve_device(self.device_choice)
 
     @field_validator('threshold')
     @classmethod
@@ -191,6 +221,14 @@ class SimulationConfig(BaseModel):
             raise ValueError('drift_threshold must be in [0, 1)')
         return value
 
+    @field_validator('guarded_holdout')
+    @classmethod
+    def _guarded_holdout_in_open_unit_interval(cls, value: float) -> float:
+        """Validate that `guarded_holdout` lies in (0, 1)."""
+        if not (0.0 < value < 1.0):
+            raise ValueError('guarded_holdout must be in (0, 1)')
+        return value
+
     @field_validator('novelty_tau', 'novelty_alpha', 'novelty_sample_rate')
     @classmethod
     def _novelty_float_in_unit_interval(cls, value: float) -> float:
@@ -202,7 +240,7 @@ class SimulationConfig(BaseModel):
     @field_validator('novelty_rule')
     @classmethod
     def _novelty_rule_is_valid(cls, value: str) -> str:
-        """Validate novelty_rule against firce.novelty.decision_rules.NOVELTY_RULES."""
+        """Validate novelty_rule against firce.utils.names.NOVELTY_RULES."""
         if value not in NOVELTY_RULES:
             raise ValueError(f'novelty_rule must be one of {NOVELTY_RULES}')
         return value
@@ -210,7 +248,7 @@ class SimulationConfig(BaseModel):
     @field_validator('novelty_selective_mode')
     @classmethod
     def _novelty_selective_mode_is_valid(cls, value: str) -> str:
-        """Validate novelty_selective_mode against firce.novelty.explain's supported modes."""
+        """Validate novelty_selective_mode against the novelty explain module's supported modes."""
         valid_modes = ('sampled', 'unknown_only', 'windowed')
         if value not in valid_modes:
             raise ValueError(f'novelty_selective_mode must be one of {valid_modes}')
@@ -219,7 +257,7 @@ class SimulationConfig(BaseModel):
     @field_validator('novelty_explain_method')
     @classmethod
     def _novelty_explain_method_is_valid(cls, value: str) -> str:
-        """Validate novelty_explain_method against firce.novelty.explain's supported methods."""
+        """Validate novelty_explain_method against the novelty explain module's supported methods."""
         valid_methods = ('shap', 'lime')
         if value not in valid_methods:
             raise ValueError(f'novelty_explain_method must be one of {valid_methods}')
@@ -272,11 +310,6 @@ class SimulationConfig(BaseModel):
             raise ValueError('ce_kwargs.significance must be in (0, 1)')
 
         return params
-
-    @field_serializer('device')
-    def _serialize_device(self, value: torch.device) -> str:
-        """Serialize `torch.device` as a simple string (e.g., 'cuda:0', 'cpu')."""
-        return str(value)
 
 
 if __name__ == '__main__':

@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import statistics
 
 from collections.abc import Sequence
 from pathlib import Path
@@ -15,7 +16,9 @@ METRICS = (
     'novelty_call_accuracy',
     'nearest_class_accuracy',
     'parsed_rate',
+    'naming_rate',
 )
+COST_FIELDS = ('time_s', 'prompt_tokens', 'generated_tokens', 'gpu_peak_bytes')
 TEMPLATE = 'template'
 SUMMARY_NAME = 'study_c_summary.json'
 _SEED_DIR = re.compile(r'^seed_(\d+)$')
@@ -38,7 +41,9 @@ def _arm_values(stats: dict[str, Any]) -> dict[str, Any]:
         'timing_correct_rate': _rate(stats.get('timing'), n_rows),
         'novelty_call_accuracy': stats.get('novelty_call_accuracy'),
         'nearest_class_accuracy': stats.get('nearest_class_accuracy'),
+        'naming_rate': stats.get('naming_rate'),
         'parsed_rate': None if n_parsed is None or not n_rows else n_parsed / n_rows,
+        'cost': {field: ((stats.get('cost') or {}).get(field) or {}).get('mean') for field in COST_FIELDS},
     }
 
 
@@ -46,6 +51,7 @@ def _across_seeds(values: list[float | None]) -> dict[str, Any]:
     used = [v for v in values if v is not None]
     return {
         'mean': sum(used) / len(used) if used else None,
+        'std': statistics.stdev(used) if len(used) > 1 else None,
         'min': min(used) if used else None,
         'max': max(used) if used else None,
         'n_seeds_used': len(used),
@@ -85,7 +91,10 @@ def load_seed_runs(paths: Sequence[Path]) -> list[dict[str, Any]]:
 
 
 def aggregate(runs: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Build the comparison: per arm, per-seed metrics, mean and min-max across seeds, and missing seeds."""
+    """Build the comparison: per arm, per-seed metrics, mean, SD and min-max across seeds, and missing seeds.
+
+    `consistency` holds the same statistics per model, for its agreement across prompt strategies.
+    """
     seeds = [run['seed'] for run in runs]
     per_arm: dict[str, dict[int, dict[str, Any]]] = {TEMPLATE: {}}
     for run in runs:
@@ -106,7 +115,25 @@ def aggregate(runs: Sequence[dict[str, Any]]) -> dict[str, Any]:
             'n_rows': {str(s): by_seed[s]['n_rows'] for s in seeds if s in by_seed},
             'n_parsed': {str(s): by_seed[s]['n_parsed'] for s in seeds if s in by_seed},
             'metrics': metrics,
+            'cost': {
+                field: {
+                    'per_seed': dict(
+                        zip(
+                            map(str, seeds),
+                            [by_seed[s]['cost'][field] if s in by_seed else None for s in seeds],
+                            strict=True,
+                        )
+                    ),
+                    **_across_seeds([by_seed[s]['cost'][field] if s in by_seed else None for s in seeds]),
+                }
+                for field in COST_FIELDS
+            },
         }
+    models = sorted({m for run in runs for m in (run['summary'].get('consistency') or {})})
+    consistency = {}
+    for model in models:
+        values = [(run['summary'].get('consistency') or {}).get(model) for run in runs]
+        consistency[model] = {'per_seed': dict(zip(map(str, seeds), values, strict=True)), **_across_seeds(values)}
     runs_info = [
         {
             'seed': run['seed'],
@@ -117,7 +144,7 @@ def aggregate(runs: Sequence[dict[str, Any]]) -> dict[str, Any]:
         }
         for run in runs
     ]
-    return {'seeds': seeds, 'runs': runs_info, 'arms': arms}
+    return {'seeds': seeds, 'runs': runs_info, 'arms': arms, 'consistency': consistency}
 
 
 def _fmt(value: float | None) -> str:
@@ -162,13 +189,32 @@ def render_table(comparison: dict[str, Any]) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def render_cost_table(comparison: dict[str, Any]) -> str:
+    """Render the per-report cost as a Markdown table: each cell is the mean over seeds of the per-seed mean [min-max]."""
+    seeds = comparison['seeds']
+    header = ['arm', *COST_FIELDS]
+    lines = ['| ' + ' | '.join(header) + ' |', '|' + '---|' * len(header)]
+    for arm, data in comparison['arms'].items():
+        cells = [_cell(data['cost'][f], seeds) for f in COST_FIELDS]
+        lines.append('| ' + ' | '.join([arm, *cells]) + ' |')
+    return '\n'.join(lines) + '\n'
+
+
+def render_consistency_table(comparison: dict[str, Any]) -> str:
+    """Render each model's agreement across its prompt strategies as a Markdown table."""
+    seeds = comparison['seeds']
+    lines = ['| model | consistency |', '|---|---|']
+    lines += [f'| {model} | {_cell(metric, seeds)} |' for model, metric in comparison['consistency'].items()]
+    return '\n'.join(lines) + '\n'
+
+
 def render_comparison_md(comparison: dict[str, Any]) -> str:
     """Render the full comparison document."""
     note = (
         'Cells are mean [min-max] over the seeds with a value (n = seeds used), then each seed. '
         'cls/device/timing are correct counts over n_rows; a null accuracy is skipped and a missing arm is not imputed.'
     )
-    return f'# Study C: LLM arms vs template\n\nSeeds: {", ".join(map(str, comparison["seeds"]))}\n\n{note}\n\n{render_table(comparison)}'
+    return f'# Study C: LLM arms vs template\n\nSeeds: {", ".join(map(str, comparison["seeds"]))}\n\n{note}\n\n{render_table(comparison)}\n## Cost per report\n\n{render_cost_table(comparison)}\n## Consistency across strategies\n\n{render_consistency_table(comparison)}'
 
 
 def render_174_comment(comparison: dict[str, Any]) -> str:

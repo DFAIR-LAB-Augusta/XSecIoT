@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 import tomllib
 
-from firce.experiments.presets import REPO_ROOT
+from firce.experiments.paths import REPO_ROOT
 
 SPLITS = ('train', 'calibration', 'known_eval', 'heldout_eval', 'pending')
+CHANGE_POINT_KINDS = ('benign',)
 SCHEMA = 1
 DEFAULT_MANIFEST_PATH = REPO_ROOT / 'configs' / 'rg3' / 'sessions.toml'
 DEFAULT_DEVICES_PATH = REPO_ROOT / 'configs' / 'rg3' / 'devices_vlan30.toml'
@@ -18,6 +20,16 @@ DEFAULT_DEVICES_PATH = REPO_ROOT / 'configs' / 'rg3' / 'devices_vlan30.toml'
 
 class ManifestError(ValueError):
     """The session manifest or device list is invalid."""
+
+
+@dataclass(frozen=True)
+class ChangePoint:
+    """One logged change inside a session: unix time, kind, optional device scope and note."""
+
+    unix: float
+    kind: str
+    device: str | None = None
+    note: str = ''
 
 
 @dataclass(frozen=True)
@@ -30,6 +42,8 @@ class SessionEntry:
     review: str | None = None
     provisional: bool = False
     note: str = ''
+    day: str | None = None
+    change_points: tuple[ChangePoint, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -86,6 +100,34 @@ def _str_field(table: dict, key: str, where: str) -> str:
     return value
 
 
+def _read_day(raw: dict, where: str) -> str | None:
+    day = raw.get('day')
+    if day is None:
+        return None
+    try:
+        return date.fromisoformat(str(day)).isoformat()
+    except ValueError:
+        raise ManifestError(f'{where}: day {day!r} must be an ISO date (YYYY-MM-DD)') from None
+
+
+def _read_change_points(raw: dict, where: str) -> tuple[ChangePoint, ...]:
+    points = []
+    for item in raw.get('change_points', []):
+        if not isinstance(item, dict):
+            raise ManifestError(f'{where}: change_points entries must be tables')
+        kind = item.get('kind')
+        if kind not in CHANGE_POINT_KINDS:
+            raise ManifestError(f'{where}: change point kind {kind!r} must be one of {CHANGE_POINT_KINDS}')
+        unix = item.get('unix')
+        if isinstance(unix, bool) or not isinstance(unix, (int, float)):
+            raise ManifestError(f'{where}: change point unix {unix!r} must be a number')
+        device = item.get('device')
+        if device is not None and (not isinstance(device, str) or not device):
+            raise ManifestError(f'{where}: change point device must be a non-empty string')
+        points.append(ChangePoint(unix=float(unix), kind=kind, device=device, note=str(item.get('note', ''))))
+    return tuple(points)
+
+
 def load_manifest(path: Path | str | None = None) -> RG3Manifest:
     """Load and validate the session manifest; defaults to configs/rg3/sessions.toml."""
     path = Path(path) if path is not None else DEFAULT_MANIFEST_PATH
@@ -127,6 +169,8 @@ def load_manifest(path: Path | str | None = None) -> RG3Manifest:
                 review=review or None,
                 provisional=provisional,
                 note=raw.get('note', ''),
+                day=_read_day(raw, where),
+                change_points=_read_change_points(raw, where),
             )
         )
     return RG3Manifest(data_root=data_root, sessions=tuple(sessions))

@@ -5,7 +5,7 @@ import pytest
 
 from sklearn.tree import DecisionTreeClassifier
 
-from firce.cli import _build_config_from_args
+from firce.cli import build_config_from_args
 from firce.drift_monitor.conformal_monitor import ConformalDriftMonitor
 from firce.drift_monitor.factory import build_monitor
 from firce.utils.arg_parser import parse_sim_args
@@ -96,7 +96,7 @@ def test_value_travels_from_cli_to_monitor(monkeypatch, tmp_path):
     dummy = tmp_path / 'dummy.csv'
     dummy.write_text('a\n1\n')
     args = _parse(monkeypatch, '--driftThreshold', '0.25', files=(str(dummy), str(dummy)))
-    config = _build_config_from_args(args)
+    config = build_config_from_args(args)
 
     monitor = build_monitor(config, model=DecisionTreeClassifier(random_state=0))
 

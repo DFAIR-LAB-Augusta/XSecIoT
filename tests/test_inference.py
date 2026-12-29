@@ -13,8 +13,10 @@ from firce.runtime.constants import DROP_COLS, PRED_THRESHOLD
 from firce.runtime.inference import (
     _generate_novelty_reports,
     _prepare_chunk,
+    _process_chunk_rows,
     _record_prediction_outcome,
     _score_chunk_novelty,
+    _stage,
     predict_row,
 )
 from firce.runtime.sim_types import SimulationRuntime
@@ -526,3 +528,65 @@ def test_generate_novelty_reports_populates_runtime_with_explanations_only_by_de
         record = runtime.novelty_reports[0]
         assert 'explanation' in record
         assert record['llm_report'] is None  # no LLM backend configured
+
+
+def test_row_bookkeeping_is_inside_a_timed_stage(tmp_path, monkeypatch):
+    runtime, csv_path = _train_and_build_binary_runtime(tmp_path, monkeypatch)
+    chunk, ground_truth = _prepare_chunk(runtime, pd.read_csv(csv_path).head(5))
+    seen = []
+    runtime.stage_timer = lambda stage, seconds: seen.append(stage)
+    appended = []
+    monkeypatch.setattr('firce.runtime.inference._append_row_to_rolling_log', lambda rt, row: appended.append(seen[:]))
+
+    _process_chunk_rows(runtime, chunk, ground_truth)
+
+    assert seen.count('bookkeeping') == len(chunk) == len(appended)
+    assert seen[:3] == ['features', 'inference', 'bookkeeping']
+
+
+def test_slow_row_glue_outside_features_and_inference_lands_in_a_row_stage(tmp_path, monkeypatch):
+    runtime, csv_path = _train_and_build_binary_runtime(tmp_path, monkeypatch)
+    chunk, ground_truth = _prepare_chunk(runtime, pd.read_csv(csv_path).head(2))
+    clock = {'now': 0.0}
+    monkeypatch.setattr('firce.runtime.inference.time.perf_counter', lambda: clock['now'])
+    stages = []
+    runtime.stage_timer = lambda stage, seconds: stages.append((stage, seconds))
+    monkeypatch.setattr('firce.runtime.inference._append_row_to_rolling_log', lambda rt, row: None)
+
+    def slow_record(**kwargs):
+        clock['now'] += 5.0
+
+    monkeypatch.setattr('firce.runtime.inference._record_prediction_outcome', slow_record)
+
+    def slow_error(*args, **kwargs):
+        clock['now'] += 7.0
+
+    monkeypatch.setattr('firce.runtime.inference.logger.error', slow_error)
+    monkeypatch.setattr('firce.runtime.inference.predict_row', lambda *a, **k: 99)
+
+    _process_chunk_rows(runtime, chunk, ground_truth)
+
+    per_row = sum(seconds for stage, seconds in stages if stage in ('features', 'inference', 'bookkeeping'))
+    assert per_row == len(chunk) * 12.0
+    assert {stage for stage, seconds in stages if seconds > 0} == {'bookkeeping'}
+
+
+def test_no_stage_timer_means_no_timing_calls(tmp_path, monkeypatch):
+    runtime, csv_path = _train_and_build_binary_runtime(tmp_path, monkeypatch)
+    assert runtime.stage_timer is None
+    monkeypatch.setattr('firce.runtime.inference._append_row_to_rolling_log', lambda rt, row: None)
+    chunk, ground_truth = _prepare_chunk(runtime, pd.read_csv(csv_path).head(3))
+    calls = []
+
+    def counting_clock():
+        calls.append(1)
+        return 0.0
+
+    monkeypatch.setattr('firce.runtime.inference.time.perf_counter', counting_clock)
+    with _stage(runtime, 'features'):
+        pass
+    assert calls == []
+
+    _process_chunk_rows(runtime, chunk, ground_truth)
+    # only the per-row debug-latency clock reads remain (start and end), none from _stage
+    assert len(calls) == 2 * len(chunk)

@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from firce.experiments.__main__ import build_parser
-from firce.experiments.driver import run_experiment
+from firce.experiments.driver import ExperimentOptions, run_experiment
 from firce.experiments.presets import PRESETS, REPO_ROOT
 from firce.experiments.rg3 import GT_COLUMNS, RG3_TIMESTAMP_FORMAT, split_rg3_sessions
 
@@ -37,6 +37,10 @@ def _write_manifest(path, tree, sessions):
         ]
         if spec.get('provisional'):
             lines.append('provisional = true')
+        if spec.get('day'):
+            lines.append(f'day = "{spec["day"]}"')
+        for unix in spec.get('benign_change_points', ()):
+            lines.append(f'change_points = [{{unix = {unix}, kind = "benign", note = "firmware update"}}]')
     path.write_text('\n'.join(lines) + '\n')
 
 
@@ -64,7 +68,8 @@ def rg3_setup(tmp_path, rg3_tree):
 
 
 @pytest.fixture
-def rg3_two_session_setup(tmp_path, rg3_tree):
+def rg3_two_session_setup(tmp_path, rg3_tree, request):
+    extra = getattr(request, 'param', {})
     mix = ['Benign', 'TCP_SYN_Flood'] * 30
     stream_mix = ['Benign', 'HULK_HTTP_Flood'] * 10
     sessions = [
@@ -74,6 +79,7 @@ def rg3_two_session_setup(tmp_path, rg3_tree):
             'tag': 'he1',
             'split': 'heldout_eval',
             'rows': _rows(stream_mix, 30),
+            **extra,
             'gt': [
                 dict(device='camA', label='HULK_HTTP_Flood', attempt=1, start_unix=1796495400.0, end_unix=1796495430.0)
             ],
@@ -93,8 +99,25 @@ def rg3_two_session_setup(tmp_path, rg3_tree):
     return dataclasses.replace(PRESETS['rg3'], path=str(manifest))
 
 
+@pytest.mark.parametrize(
+    'rg3_two_session_setup', [{'day': '2027-01-15', 'benign_change_points': [1796495410.0]}], indirect=True
+)
+def test_run_experiment_study_b_with_manifest_day_and_benign_change_point(tmp_path, rg3_two_session_setup):
+    options = ExperimentOptions(model_variant='knn', study_b=True, study_b_samples=3)
+    run_dir = run_experiment(rg3_two_session_setup, [0, 1], tmp_path / 'out', options)
+    summary = json.loads((run_dir / 'study_b_summary.json').read_text())
+    stats = [stat for groups in summary['shap'].values() for stat in groups.values()]
+    assert stats
+    assert all({'min', 'max'} <= set(stat) for stat in stats)
+    per_session = pd.read_csv(run_dir / 'per_session.csv')
+    assert set(per_session.loc[per_session['session_id'] == 'he1', 'day']) == {'2027-01-15'}
+    pooled = json.loads((run_dir / 'seed_0' / 'metrics.json').read_text())
+    assert all('n_benign_sessions' in row for row in pooled)
+    assert any(row['n_benign_sessions'] >= 1 for row in pooled)
+
+
 def test_run_experiment_two_sessions_writes_per_session(tmp_path, rg3_two_session_setup):
-    run_dir = run_experiment(rg3_two_session_setup, [0, 1], tmp_path / 'out')
+    run_dir = run_experiment(rg3_two_session_setup, [0, 1], tmp_path / 'out', ExperimentOptions())
     per_session = pd.read_csv(run_dir / 'per_session.csv')
     assert list(per_session.columns[:5]) == ['seed', 'session_id', 'rule', 'target_fa', 'fa_mode']
     assert {'stream_known_fa', 'unknown_recall', 'auroc', 'alert_burden', 'median_delay_s'} <= set(per_session.columns)
@@ -117,7 +140,7 @@ def test_preset_registered_and_defaults():
 
 def test_splitter_maps_sessions(rg3_setup):
     _, _, preset = rg3_setup
-    data = preset.loader(preset)
+    data = preset.loader(preset).data
     split = preset.splitter(data, preset, 0)
     assert split.val_strategy == 'session'
     assert set(split.train['session_id']) == {'tr'}
@@ -139,7 +162,7 @@ def test_splitter_without_stream_sessions_has_no_gt_windows(tmp_path, rg3_tree):
     manifest = tmp_path / 'sessions.toml'
     _write_manifest(manifest, tree, sessions)
     preset = dataclasses.replace(PRESETS['rg3'], path=str(manifest))
-    data = preset.loader(preset)
+    data = preset.loader(preset).data
     assert preset.splitter(data, preset, 0).gt_windows is None
 
 
@@ -149,7 +172,7 @@ def test_run_experiment_without_gt_windows_records_first_flow(tmp_path, rg3_setu
     def splitter(data, preset, seed):
         return dataclasses.replace(split_rg3_sessions(data, preset, seed), gt_windows=None)
 
-    run_dir = run_experiment(dataclasses.replace(preset, splitter=splitter), [0], tmp_path / 'out')
+    run_dir = run_experiment(dataclasses.replace(preset, splitter=splitter), [0], tmp_path / 'out', ExperimentOptions())
     assert json.loads((run_dir / 'config.json').read_text())['change_point_source'] == {'0': 'first_flow'}
 
 
@@ -160,14 +183,16 @@ def test_run_experiment_records_change_point_source_per_seed(tmp_path, rg3_setup
         split = split_rg3_sessions(data, preset, seed)
         return split if seed == 0 else dataclasses.replace(split, gt_windows=None)
 
-    run_dir = run_experiment(dataclasses.replace(preset, splitter=splitter), [0, 1], tmp_path / 'out')
+    run_dir = run_experiment(
+        dataclasses.replace(preset, splitter=splitter), [0, 1], tmp_path / 'out', ExperimentOptions()
+    )
     config = json.loads((run_dir / 'config.json').read_text())
     assert config['change_point_source'] == {'0': 'gt_log', '1': 'first_flow'}
 
 
 def test_run_experiment_one_seed(tmp_path, rg3_setup):
     _, _, preset = rg3_setup
-    run_dir = run_experiment(preset, [0], tmp_path / 'out')
+    run_dir = run_experiment(preset, [0], tmp_path / 'out', ExperimentOptions())
     config = json.loads((run_dir / 'config.json').read_text())
     assert config['provisional'] is True
     assert config['provisional_sessions'] == ['cal']
@@ -184,7 +209,7 @@ def test_out_root_inside_data_root_rejected(rg3_setup):
     tree, _, preset = rg3_setup
     out = tree.root / 'results'
     with pytest.raises(ValueError, match='protected data root'):
-        run_experiment(preset, [0], out)
+        run_experiment(preset, [0], out, ExperimentOptions())
     assert not out.exists()
 
 
@@ -247,7 +272,7 @@ def test_study_c_matches_flagged_flows_to_gt_attempt(tmp_path, rg3_tree):
         return dataclasses.replace(split, stream=stream)
 
     preset = dataclasses.replace(PRESETS['rg3'], path=str(manifest), splitter=splitter)
-    run_dir = run_experiment(preset, [0], tmp_path / 'out', model_variant='knn', study_c=True)
+    run_dir = run_experiment(preset, [0], tmp_path / 'out', ExperimentOptions(model_variant='knn', study_c=True))
     seed_dir = run_dir / 'seed_0'
     summary = json.loads((seed_dir / 'study_c_summary.json').read_text())
     assert summary['template']['n_attempt_matched'] >= 1

@@ -1,8 +1,6 @@
 import csv
 import gzip
 
-import pytest
-
 from firce.utils.rolling_csv import RollingCSV
 
 
@@ -31,10 +29,9 @@ def test_init_with_existing_file(tmp_path):
     assert logger.count == 3
 
 
-@pytest.mark.skipif(True, reason='MC addition, skipping till then')
 def test_append_and_manual_flush(tmp_path):
     path = tmp_path / 'log.csv.gz'
-    logger = RollingCSV(str(path), max_rows=100)
+    logger = RollingCSV(str(path), max_rows=100, columns=['name', 'n'])
     # Append 10 rows (below auto-flush threshold)
     for i in range(10):
         logger.append([f'row{i}', str(i)])
@@ -45,21 +42,20 @@ def test_append_and_manual_flush(tmp_path):
     logger.flush()
     assert path.exists()
     rows = read_all_rows(str(path))
-    expected = [[f'row{i}', str(i)] for i in range(10)]
+    expected = [['name', 'n']] + [[f'row{i}', str(i)] for i in range(10)]
     assert rows == expected
     assert logger.buffer == []
 
 
-@pytest.mark.skipif(True, reason='MC addition, skipping till then')
 def test_auto_flush_threshold(tmp_path):
     path = tmp_path / 'log.csv.gz'
-    logger = RollingCSV(str(path), max_rows=100)
+    logger = RollingCSV(str(path), max_rows=100, columns=['v'])
     # Append exactly 50 rows → should auto-flush and clear buffer
     for i in range(50):
         logger.append([str(i)])
     assert logger.buffer == []
     rows = read_all_rows(str(path))
-    assert rows == [[str(i)] for i in range(50)]
+    assert rows == [['v']] + [[str(i)] for i in range(50)]
 
 
 def test_truncate_direct(tmp_path):
@@ -81,10 +77,9 @@ def test_truncate_direct(tmp_path):
     assert data_rows == [[str(i)] for i in range(10, 20)]
 
 
-@pytest.mark.skipif(True, reason='MC addition, skipping till then')
 def test_close_flushes_remaining(tmp_path):
     path = tmp_path / 'log.csv.gz'
-    logger = RollingCSV(str(path), max_rows=100)
+    logger = RollingCSV(str(path), max_rows=100, columns=['v'])
     # Append fewer than threshold
     for i in range(5):
         logger.append([str(i)])
@@ -94,4 +89,4 @@ def test_close_flushes_remaining(tmp_path):
     logger.close()
     assert path.exists()
     rows = read_all_rows(str(path))
-    assert rows == [[str(i)] for i in range(5)]
+    assert rows == [['v']] + [[str(i)] for i in range(5)]

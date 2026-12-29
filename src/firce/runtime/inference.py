@@ -4,27 +4,27 @@ import logging
 import time
 import warnings
 
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import torch
 
-from firce.classes import derive_mc_label
+from firce.classes import derive_mc_label, to_binary_label
 from firce.drift_monitor.conformal_monitor import ConformalDriftMonitor
 from firce.models.feedforward_binary import FeedForwardBinary
 from firce.models.feedforward_multiclass import FeedForwardMulticlass
 from firce.novelty.decision_rules import apply_novelty_rule, compute_all_class_p_values, max_softmax_confidence
 from firce.novelty.explain import explain_with_lime, explain_with_shap, select_events_to_explain
-from firce.novelty.llm_reporting import generate_report
-from firce.novelty.template_report import TemplateReportBackend, generate_template_report
 from firce.runtime.constants import (
     DROP_COLS,
     FULL_DROP_COLS,
+    GT_LABEL_COL,
     PRED_THRESHOLD,
     ROLLING_COLS,
-    _label_column,
     get_unsw_rolling_columns,
+    label_column,
 )
 from firce.runtime.retraining import retrain_runtime
 from firce.utils.circular_logger import CircularDequeLogger
@@ -33,6 +33,8 @@ from fire.preprocessing import clean_data
 from fire.simulations import preprocess_chunk
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     import xgboost as xgb
 
     from sklearn.base import ClassifierMixin
@@ -42,6 +44,20 @@ if TYPE_CHECKING:
     from firce.runtime.sim_types import SimulationRuntime
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _stage(runtime: SimulationRuntime, name: str) -> Iterator[None]:
+    """Time a pipeline stage and report ``(name, seconds)`` to ``runtime.stage_timer``; a no-op when it is unset."""
+    timer = getattr(runtime, 'stage_timer', None)
+    if timer is None:
+        yield
+        return
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        timer(name, time.perf_counter() - start)
 
 
 def predict_row(
@@ -142,9 +158,6 @@ def predict_row(
     raise TypeError(f'Unsupported model type for prediction: {type(model)}')
 
 
-logger = logging.getLogger(__name__)
-
-
 def process_chunk(
     runtime: SimulationRuntime,
     chunk: pd.DataFrame,
@@ -160,18 +173,22 @@ def process_chunk(
     """
     start_iter = time.perf_counter()
 
-    clean_chunk, ground_truth = _prepare_chunk(runtime, chunk)
+    with _stage(runtime, 'ingest'):
+        clean_chunk, ground_truth = _prepare_chunk(runtime, chunk)
     _process_chunk_rows(runtime, clean_chunk, ground_truth)
 
-    novelty_result = _score_chunk_novelty(runtime, clean_chunk)
-    if novelty_result is not None:
-        novelty_flags, x_monitor = novelty_result
-        _log_novelty_counts(chunk_num, novelty_flags, ground_truth)
-        _generate_novelty_reports(runtime, clean_chunk, x_monitor, novelty_flags)
+    with _stage(runtime, 'reporting'):
+        novelty_result = _score_chunk_novelty(runtime, clean_chunk)
+        if novelty_result is not None:
+            novelty_flags, x_monitor = novelty_result
+            _log_novelty_counts(chunk_num, novelty_flags, ground_truth)
+            _generate_novelty_reports(runtime, clean_chunk, x_monitor, novelty_flags)
 
-    drift_detected = _detect_chunk_drift(runtime, clean_chunk)
+    with _stage(runtime, 'drift'):
+        drift_detected = _detect_chunk_drift(runtime, clean_chunk)
     if drift_detected:
-        _handle_detected_drift(runtime, chunk_num)
+        with _stage(runtime, 'maintenance'):
+            _handle_detected_drift(runtime, chunk_num)
 
     runtime.perf_stats.iteration_times.append(time.perf_counter() - start_iter)
 
@@ -197,7 +214,7 @@ def _prepare_chunk(
     clean_chunk = clean_data(chunk, config.is_unsw)
     logger.debug('Chunk has %d columns post-cleaning', len(clean_chunk.columns))
 
-    label_col = _label_column(runtime.config.model_type)
+    label_col = label_column(runtime.config.model_type)
     ground_truth = clean_chunk[label_col].reset_index(drop=True) if label_col in clean_chunk.columns else None
 
     if label_col in clean_chunk.columns:
@@ -226,7 +243,18 @@ def _process_chunk_rows(
         ground_truth: Optional true binary labels.
     """
     for row_index in range(clean_chunk.shape[0]):
-        start = time.perf_counter()
+        _process_row(runtime, clean_chunk, ground_truth, row_index)
+
+
+def _process_row(
+    runtime: SimulationRuntime,
+    clean_chunk: pd.DataFrame,
+    ground_truth: pd.Series | None,
+    row_index: int,
+) -> None:
+    """Classify one row and record its outcome; every statement of the body is inside a timed stage; ``bookkeeping`` covers prediction checks, outcome recording and the log append."""
+    start = time.perf_counter()
+    with _stage(runtime, 'features'):
         raw_row = clean_chunk.iloc[row_index]
 
         if raw_row.isnull().all():
@@ -238,6 +266,8 @@ def _process_chunk_rows(
             logger.warning('Row %d is empty after preprocessing.', row_index)
 
         row_to_log = x_row.copy()
+
+    with _stage(runtime, 'inference'):
         prediction = predict_row(
             x_row,
             DROP_COLS,
@@ -248,6 +278,7 @@ def _process_chunk_rows(
             PRED_THRESHOLD,
         )
 
+    with _stage(runtime, 'bookkeeping'):
         if runtime.config.model_type == ModelType.BINARY:
             if prediction not in (0, 1):
                 logger.error('Row %d prediction: %r', row_index, prediction)
@@ -305,6 +336,7 @@ def _record_prediction_outcome(
     if runtime.config.model_type == ModelType.BINARY:
         row_to_log['BinLabel'] = prediction
         logger.debug('Row %d prediction: %r', row_index, prediction)
+        _store_true_label(runtime, row_to_log, ground_truth, row_index)
 
         if ground_truth is not None:
             true_value = ground_truth.iloc[row_index]
@@ -332,6 +364,7 @@ def _record_prediction_outcome(
         )
         row_to_log['MC_Label'] = label
         logger.debug('Row %d prediction: %r', row_index, label)
+        _store_true_label(runtime, row_to_log, ground_truth, row_index)
 
         if ground_truth is not None:
             true_value = ground_truth.iloc[row_index]
@@ -351,6 +384,17 @@ def _record_prediction_outcome(
                     true_value,
                 )
                 logger.debug('Row %d details: %s', row_index, raw_row.to_json())
+
+
+def _store_true_label(
+    runtime: SimulationRuntime,
+    row_to_log: pd.DataFrame,
+    ground_truth: pd.Series | None,
+    row_index: int,
+) -> None:
+    """Add the row's true label (NaN when the stream carries none) for guarded scoring; a no-op unguarded."""
+    if runtime.config.guarded:
+        row_to_log[GT_LABEL_COL] = np.nan if ground_truth is None else ground_truth.iloc[row_index]
 
 
 def _append_row_to_rolling_log(
@@ -387,7 +431,9 @@ def _append_unsw_row(
         AssertionError: If logger schema does not match expected schema.
     """
     allowed = get_unsw_rolling_columns(runtime.config.model_type)
-    label_col = _label_column(runtime.config.model_type)
+    if runtime.config.guarded:
+        allowed = [*allowed, GT_LABEL_COL]
+    label_col = label_column(runtime.config.model_type)
     logger_obj = runtime.rolling
 
     if (
@@ -440,29 +486,7 @@ def _coerce_binary_label(value: object) -> int:
     Raises:
         ValueError: If label cannot be coerced to 0 or 1.
     """
-    if isinstance(value, str):
-        label_map = {
-            'BENIGN': 0,
-            'Benign': 0,
-            'benign': 0,
-            'NORMAL': 0,
-            'Normal': 0,
-            'normal': 0,
-            '0': 0,
-            'ATTACK': 1,
-            'Attack': 1,
-            'attack': 1,
-            'MALICIOUS': 1,
-            'Malicious': 1,
-            'malicious': 1,
-            '1': 1,
-        }
-        value = label_map.get(value, value)
-
-    numeric = pd.to_numeric(pd.Series([value]), errors='coerce').iloc[0]
-    if pd.isna(numeric) or numeric not in (0, 1):
-        raise ValueError(f'[rolling] Bad BinLabel before append: raw={value!r} -> coerced={numeric}')
-    return int(numeric)
+    return to_binary_label(value)
 
 
 def _detect_chunk_drift(
@@ -645,10 +669,7 @@ def _generate_novelty_reports(
                 'tau': config.novelty_tau,
                 'alpha': config.novelty_alpha,
             }
-            if isinstance(runtime.llm_backend, TemplateReportBackend):
-                llm_report = generate_template_report(explanation, novelty_context)
-            else:
-                llm_report = generate_report(runtime.llm_backend, explanation, novelty_context)
+            llm_report = runtime.llm_backend.report(explanation, novelty_context)
 
         record = {'row_index': int(idx), 'explanation': explanation, 'llm_report': llm_report}
         runtime.novelty_reports.append(record)

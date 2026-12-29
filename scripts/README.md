@@ -200,7 +200,7 @@ make lab-day ARGS=--dry-run        # or: bash scripts/slurm/lab_day.sh --dry-run
 make lab-day                       # or: bash scripts/slurm/lab_day.sh
 ```
 
-`lab_day.sh` runs a preflight (no `sbatch`), prints one `WARNING:` line per profile whose inputs are missing (RG3 configs and data, LLM checkpoints under `models/` or `$FIRCE_LLM_MODEL_ROOT`, the CETrain, UNSW, CIC and CEFlows2 CSVs), then calls `submit.sh` once per profile with no job dependencies and prints a summary line. Warnings never abort. If an `sbatch` fails, it stops, exits non-zero and lists the profiles not submitted. Narrow the set with `--only a,b,c,c-llm,d2-sweep,tau-sweep` or `--skip ...`; `--seeds` and `--runPrefix` pass through to `submit.sh`.
+`lab_day.sh` runs a preflight (no `sbatch`), prints one `WARNING:` line per profile whose inputs are missing (RG3 configs and data, LLM checkpoints under `models/` or `$FIRCE_LLM_MODEL_ROOT`, the CETrain, UNSW, CIC and CEFlows2 CSVs), then calls `submit.sh` once per profile with no job dependencies and prints a summary line. Warnings never abort. If an `sbatch` fails, it stops, exits non-zero and lists the profiles not submitted. Narrow the set with `--only a,b,c,c-llm,d2-sweep,tau-sweep,guarded-sweep` or `--skip ...`; `--seeds` and `--runPrefix` pass through to `submit.sh`.
 
 | Profile | Array tasks | What one task is |
 | --- | --- | --- |
@@ -210,6 +210,9 @@ make lab-day                       # or: bash scripts/slurm/lab_day.sh
 | `study-c-llm` | 5 | one seed (4 models x 3 strategies, 1 GPU) |
 | `d2-sweep` | 15 | one (source, seed) |
 | `tau-sweep` | 25 | one (tau_d, seed) |
+| `guarded-sweep` | 15 | one (source, seed), with `--guarded` |
+
+`guarded-sweep` runs the d2 grid minus the `none` CE type, 300 runs (3 sources x 5 seeds x 4 CE types x 5 runs), with `--guarded` on every `firce` call, so each retrain swap passes the macro-F1 holdout check. Guarded maintenance judges the candidate against the incumbent on the newest `--guardedHoldout` fraction of the retrain buffer, scored against the per-row ground truth that the simulation already holds (stored in a separate buffer column that is only written on `--guarded` runs and never reaches training features or the monitor fit). That is a simulation upper bound: a live stream without labels has no ground truth, and the guard defers with reason `no ground truth` instead of falling back to the running model's own predictions. A promotion is re-checked on the next slice and rolled back if it regresses. The drift monitor is refit only when the artifacts change (a promotion, or a rollback that restores the predecessor); a deferral leaves the monitor as it was. Each run writes its decisions to `logging/<chunk_size_N|ac>/<dataset>/<model>_<ce>_<type>_<seed>_<run>_guarded_decisions.json` (every entry carries `label_source: buffer_ground_truth`) and logs `[==OVERALL SIM STATS==] Guarded Promotions|Deferrals|Rollbacks|Keeps: <n>` lines that `overall_stats_scraper.py` parses. `none` is omitted because it never retrains, so a guarded run would duplicate it; the d2-sweep `none` run is the baseline. That is 80% of d2-sweep's 375 runs, but not 80% of its time: the omitted `none` runs are the cheapest, and every guarded run adds holdout scoring; pass `lab_day.sh --skip guarded-sweep` when cluster time is short.
 
 Every job asks for `7-00:00:00`. Check the partition allows it before submitting:
 
@@ -240,6 +243,7 @@ scripts/slurm/submit.sh [--seeds ...] [--gpu] custom -- <firce.experiments args>
 | `study-c-llm` | `study-c-llm-rg3` flags (4 models x 3 strategies) | 1 | 7 days |
 | `d2-sweep` | `bash scripts/run_sim.sh` Direction 2, one task per (source, seed) | 1 | 7 days |
 | `tau-sweep` | `bash scripts/run_sim.sh` tau_d sweep, one task per (tau_d, seed) | 1 | 7 days |
+| `guarded-sweep` | `bash scripts/run_sim.sh --guarded`, the d2-sweep grid with the guarded retrain swap, one task per (source, seed) | 1 | 7 days |
 | `custom` | your `firce.experiments` args | with `--gpu` | 7 days |
 
 All use the primary model (`--modelVariant feedforward --useMLP --ceType ice`). Several profiles can go in one call. `--dry-run` prints each `sbatch` command and submits nothing.
@@ -252,7 +256,24 @@ Defaults are partition `batch`, 10 CPUs, 64G. Override with `SLURM_PARTITION`, `
 
 ### Resuming
 
-`study-c-llm` passes `--runId <prefix>-seed<seed>`; the prefix defaults to `study-c-llm-<YYYYMMDD>`. Resubmit with the same `--runPrefix` to resume each seed's run directory and skip finished LLM arms.
+`study-c-llm` passes `--runId <prefix>-seed<seed>`; the prefix defaults to `study-c-llm-<YYYYMMDD-HHMMSS>`. Resubmit with the same `--runPrefix` to resume each seed's run directory and skip finished LLM arms.
+
+---
+
+## Direction 4 edge profiling
+
+`firce.edge_profile` builds FIRCE's real runtime (trained artifacts and CE drift monitor, through `initialize_simulation_runtime`) and replays a flow CSV through `process_chunk`. One JSON records per-stage timings (ingest, features, inference, bookkeeping, drift, maintenance, reporting; bookkeeping is the per-row prediction checks, outcome recording and rolling-log append), mean and p99 per-flow latency (`latency_ms`), the per-chunk latency distribution (`chunk_latency_ms`), peak RSS and percent of device RAM, throughput, the config's `modelVariant`, `ceType`, `monitorType` and `useMLP`, and pass/fail fields for the slide 31 targets (mean latency <= 250 ms, p99 <= 1 s, memory <= 70% of device RAM, a soak of at least 24 h without a crash; `soak_completed_ok` is false for a shorter soak). The two positional arguments are the training CSV and the flow CSV; everything after `--` goes to FIRCE's own parser, so every firce flag works unchanged. `--load` selects `benign`, `attack` or `drift` stress; `--soakHours` takes fractions. Torch is required on every tier.
+
+Latency definitions: per-flow latency is the time one row spends in features, inference and bookkeeping (outcome recording and the rolling-log append), plus an even share of the chunk-level ingest, reporting, drift and maintenance seconds; the mean target (<= 250 ms) uses it. Per-chunk latency (`chunk_latency_ms`) is the wall time of one `process_chunk` call, reported for reference only. Full-chunk per-flow latency (`flow_latency_full_chunk_ms`) charges each flow its own features, inference and bookkeeping seconds plus the whole, undivided chunk-level ingest, drift, maintenance and reporting seconds of its chunk, so a drift-triggered retrain that every flow in the chunk waits for shows in full without the chunk's row count adding to each flow's latency. The p99 target (<= 1 s, `p99_latency_ok`) uses the p99 of that full-chunk per-flow distribution; the mean target (<= 250 ms, `mean_latency_ok`) uses the even-share `latency_ms.mean`; `latency_ms.p99` stays as the even-share p99 for reference. A chunk that cleans to zero rows still contributes its stage seconds to the totals.
+
+| Tier | Command |
+| --- | --- |
+| Jetson Orin Nano Super 8 GB | `uv run python -m firce.edge_profile train.csv flows.csv --out edge-jetson.json --soakHours 24 -- --modelVariant feedforward --useMLP` |
+| MacBook Pro M1 Max 64 GB | `uv run python -m firce.edge_profile train.csv flows.csv --out edge-m1max.json --soakHours 24 -- --modelVariant feedforward --useMLP` |
+| Acer Aspire A515-54 i5 8 GB | `uv run python -m firce.edge_profile train.csv flows.csv --out edge-acer.json --soakHours 24 -- --modelVariant rf` |
+| Raspberry Pi 3 Model B 1 GB | `uv run python -m firce.edge_profile train.csv flows.csv --out edge-pi3.json --soakHours 24 -- --modelVariant xgb` |
+
+CPU tiers use `--modelVariant rf` or `xgb`; the Jetson and M1 use feedforward with `--useMLP`. The Raspberry Pi tier needs a 64-bit OS with a CPU torch wheel, because the runtime imports torch. Pass `--deviceRamMb` when the detected RAM is not the device's. Quick check on any machine: `uv run python -m firce.edge_profile tests/fixtures/edge_flows.csv tests/fixtures/edge_flows.csv --out /tmp/edge.json -- --modelVariant dt --ceType ice --chunk_size 40 --useCircularLogger`.
 
 ---
 
@@ -262,7 +283,7 @@ Defaults are partition `batch`, 10 CPUs, 64G. Override with `SLURM_PARTITION`, `
 * They may assume specific dataset formats used in FIRCE experiments
 * Errors are often due to schema mismatches — verify upstream pipeline outputs
 * Deck vs code: the deck's τ_d is `--driftThreshold` in code, default 0.0 (any flagged row retrains); 0.5 is one point of the tau-sweep grid
-* Deck vs code: Study B faithfulness is a deletion-to-baseline test, not a noise perturbation
+* Deck vs code: Study B faithfulness is reported both as deletion-to-baseline and as Gaussian noise perturbation at s = 0.05, 0.1, 0.25 (`--studyBNoiseScales`; sigma = s x the per-feature std (ddof=0) of a seeded train sample of at most 5000 rows, recorded as `noise_reference = train`)
 
 ---
 

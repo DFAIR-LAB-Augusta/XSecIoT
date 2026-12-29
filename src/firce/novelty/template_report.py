@@ -7,6 +7,8 @@ raw_output) from the XAI explanation and novelty context, with no model loaded.
 Output depends only on the inputs.
 """
 
+from typing import Any
+
 _SUMMARY_MAX = 200
 _LABEL_MAX = 80
 
@@ -94,7 +96,11 @@ def generate_template_report(xai_result: dict, novelty_context: dict, top_k: int
 
 
 class TemplateReportBackend:
-    """Marker backend selecting the template report path; loads no model."""
+    """Report backend producing deterministic template reports; loads no model."""
+
+    def report(self, xai_result: dict, novelty_context: dict, **_: Any) -> dict:
+        """Return the template report for `xai_result`, ignoring LLM-only options (max_new_tokens, top_k)."""
+        return generate_template_report(xai_result, novelty_context)
 
     def generate(self, prompt: str, max_new_tokens: int = 128) -> str:
         raise NotImplementedError('TemplateReportBackend produces reports via generate_template_report, not generate()')

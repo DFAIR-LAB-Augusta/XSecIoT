@@ -25,7 +25,7 @@ protocol needed for those ("TBD once the pipeline design is fixed").
 import itertools
 import logging
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
@@ -247,6 +247,14 @@ def evaluate_explanation_utility(
     }
 
 
+def _top_and_low_columns(explanation: dict, column_of: Dict[str, int], top_k: int) -> tuple:
+    """Columns of the top_k highest and top_k lowest |contribution| features (stable ordering on ties)."""
+    attr = np.zeros(len(column_of))
+    for name, value in explanation['contributions'].items():
+        attr[column_of[name]] = abs(value)
+    return np.argsort(-attr, kind='stable')[:top_k], np.argsort(attr, kind='stable')[:top_k]
+
+
 def evaluate_explanation_faithfulness(
     model: Any,
     rows: np.ndarray,
@@ -298,11 +306,7 @@ def evaluate_explanation_faithfulness(
     perturbed_top = rows.copy()
     perturbed_low = rows.copy()
     for i, exp in enumerate(explanations):
-        attr = np.zeros(len(feature_names))
-        for name, value in exp['contributions'].items():
-            attr[column_of[name]] = abs(value)
-        top_cols = np.argsort(-attr, kind='stable')[:top_k]
-        low_cols = np.argsort(attr, kind='stable')[:top_k]
+        top_cols, low_cols = _top_and_low_columns(exp, column_of, top_k)
         perturbed_top[i, top_cols] = baseline[top_cols]
         perturbed_low[i, low_cols] = baseline[low_cols]
 
@@ -321,3 +325,85 @@ def evaluate_explanation_faithfulness(
         'faithfulness_n_ties': int(np.sum(d_top == d_low)),
         'faithfulness_n': int(n),
     }
+
+
+def evaluate_noise_faithfulness(
+    model: Any,
+    rows: np.ndarray,
+    explanations: List[dict],
+    feature_names: List[str],
+    feature_std: np.ndarray,
+    feature_min: np.ndarray,
+    feature_max: np.ndarray,
+    top_k: int = 5,
+    scales: Sequence[float] = (0.05, 0.1, 0.25),
+    seed: int = 0,
+) -> Dict[float, Dict[str, Any]]:
+    """
+    Noise-perturbation faithfulness: does plausible noise on the top features move the prediction most?
+
+    For each row x let c be the argmax of model.predict_proba(x) and p0 its probability. Features are
+    ranked as in evaluate_explanation_faithfulness. For each scale s, Gaussian noise with
+    sigma = s * feature_std is added to the top_k features, and separately (same draw) to the low_k
+    features, and only those entries are clipped to [feature_min, feature_max] (bounds widened to include the
+    original value, so clipping never moves a feature by itself). The drop is p0 - predict_proba(perturbed)[c];
+    a row is faithful when drop_top > drop_low (strict). Draws are deterministic under `seed`.
+
+    Args:
+        model: Fitted classifier exposing predict_proba.
+        rows: 2-D array of the explained rows.
+        explanations: Explainer output dicts with a 'contributions' {feature_name: value} mapping.
+        feature_names: Column names of rows, in column order.
+        feature_std: 1-D per-feature standard deviation of the reference data.
+        feature_min: 1-D per-feature observed minimum, the lower clip.
+        feature_max: 1-D per-feature observed maximum, the upper clip.
+        top_k: Size of the top and low sets.
+        scales: Noise scales s, one result block each.
+        seed: Seed of the noise generator.
+
+    Returns:
+        {scale: {'fraction', 'mean_diff', 'n'}} with fraction the share of rows with drop_top > drop_low and
+        mean_diff the mean of drop_top - drop_low. fraction and mean_diff are None when there are no rows.
+    """
+    if len(feature_names) < 2 * top_k:
+        raise ValueError(
+            f'need at least 2*top_k={2 * top_k} features so the top and low sets cannot overlap, got {len(feature_names)}'
+        )
+    n = len(explanations)
+    if n == 0:
+        return {float(s): {'fraction': None, 'mean_diff': None, 'n': 0} for s in scales}
+
+    rows = np.asarray(rows, dtype=float)
+    std = np.asarray(feature_std, dtype=float)
+    low_bound = np.asarray(feature_min, dtype=float)
+    high_bound = np.asarray(feature_max, dtype=float)
+    lower = np.minimum(low_bound, rows)
+    upper = np.maximum(high_bound, rows)
+    column_of = {name: idx for idx, name in enumerate(feature_names)}
+    top_mask = np.zeros(rows.shape, dtype=bool)
+    low_mask = np.zeros(rows.shape, dtype=bool)
+    for i, exp in enumerate(explanations):
+        top_cols, low_cols = _top_and_low_columns(exp, column_of, top_k)
+        top_mask[i, top_cols] = True
+        low_mask[i, low_cols] = True
+
+    proba0 = np.asarray(model.predict_proba(rows))
+    classes = proba0.argmax(axis=1)
+    idx = np.arange(n)
+    p0 = proba0[idx, classes]
+    rng = np.random.default_rng(seed)
+    result: Dict[float, Dict[str, Any]] = {}
+    for scale in scales:
+        noise = rng.standard_normal(rows.shape) * (float(scale) * std)
+        noisy = np.clip(rows + noise, lower, upper)
+        perturbed_top = np.where(top_mask, noisy, rows)
+        perturbed_low = np.where(low_mask, noisy, rows)
+        stacked = np.asarray(model.predict_proba(np.vstack([perturbed_top, perturbed_low])))
+        drop_top = p0 - stacked[:n][idx, classes]
+        drop_low = p0 - stacked[n:][idx, classes]
+        result[float(scale)] = {
+            'fraction': float(np.mean(drop_top > drop_low)),
+            'mean_diff': float(np.mean(drop_top - drop_low)),
+            'n': int(n),
+        }
+    return result

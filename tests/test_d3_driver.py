@@ -111,7 +111,7 @@ def test_d3_driver_writes_no_session_outputs(run_dir):
         for m in metrics
         if not isinstance(json.loads((path / 'seed_0' / 'metrics.json').read_text())[0][m], dict | list | str)
     ]
-    expected = {*KEYS, 'n_seeds'} | {f'{m}_{stat}' for m in scalar for stat in ('mean', 'std', 'n')}
+    expected = {*KEYS, 'n_seeds'} | {f'{m}_{stat}' for m in scalar for stat in ('mean', 'std', 'min', 'max', 'n')}
     assert columns == expected
 
 
@@ -125,6 +125,7 @@ def test_d3_driver_config_records_arguments(run_dir):
     assert config['study_c'] is True
     assert config['study_b_samples'] == 3
     assert config['study_b_explainer'] == 'both'
+    assert config['study_b_noise_scales'] == [0.05, 0.1, 0.25]
     assert config['git_sha']
     assert set(config['val_strategy']) == {'0', '1'}
     assert set(config['val_strategy'].values()) <= {'block', 'stratified'}
@@ -144,6 +145,10 @@ def test_d3_driver_study_outputs(run_dir):
             assert {'latency_mean_seconds', 'faithfulness_fraction', 'faithfulness_k', 'n_explained'} <= set(
                 groups[group]
             )
+            for scale in ('0.05', '0.1', '0.25'):
+                assert {f'noise_faithfulness_{scale}_{k}' for k in ('fraction', 'mean_diff', 'n')} <= set(groups[group])
+            assert groups[group]['noise_reference'] == 'train'
+            assert 0 < groups[group]['noise_reference_n'] <= 5000
     n_unknown = study_b['shap']['unknown']['n_explained']
     assert 1 <= n_unknown <= 3
     reports = [json.loads(line) for line in (path / 'seed_0' / 'study_c.jsonl').read_text().splitlines()]
@@ -195,3 +200,91 @@ def test_d3_driver_scores_reports_without_timing(run_dir):
     assert summary['template']['timing'] is None
     assert sum(summary['template']['cls'].values()) == len(rows)
     assert summary['template']['novelty_call_accuracy'] is not None
+
+
+def _in_process_args(run_dir, out_name):
+    import dataclasses
+
+    from firce.experiments.presets import PRESETS
+
+    tmp, _, _ = run_dir
+    preset = dataclasses.replace(PRESETS['dfair'], path=tmp / 'flows.csv', protected_root=None)
+    return preset, tmp / out_name
+
+
+def test_run_experiment_template_backend_populates_llm_report(run_dir):
+    from firce.experiments.driver import ExperimentOptions, run_experiment
+
+    preset, out = _in_process_args(run_dir, 'out_template')
+    path = run_experiment(
+        preset,
+        [0],
+        out,
+        ExperimentOptions(
+            model_variant='knn', study_b=True, study_c=True, study_b_samples=3, llm_backend_type='template'
+        ),
+    )
+    rows = [json.loads(line) for line in (path / 'seed_0' / 'study_c.jsonl').read_text().splitlines()]
+    assert rows
+    assert all(row['llm_report']['summary'] for row in rows)
+
+
+def test_run_experiment_two_strategies_reports_model_consistency(run_dir, monkeypatch):
+    from firce.experiments.driver import ExperimentOptions, run_experiment
+
+    class Backend:
+        tokenizer = None
+        model = None
+
+        def generate(self, prompt, max_new_tokens=128):
+            answer = {
+                'summary': 'Odd flow.',
+                'suggested_label': 'odd',
+                'nearest_class': 'Benign',
+                'novelty_call': 'known',
+            }
+            return json.dumps(answer)
+
+    monkeypatch.setattr(
+        'firce.novelty.llm_models.get_model',
+        lambda name: type('Entry', (), {'hub_id': 'x', 'revision': '', 'dtype': 'f'})(),
+    )
+    preset, out = _in_process_args(run_dir, 'out_consistency')
+    path = run_experiment(
+        preset,
+        [0],
+        out,
+        ExperimentOptions(
+            model_variant='knn',
+            study_b=True,
+            study_c=True,
+            study_b_samples=3,
+            llm_models=['m1'],
+            llm_strategies=['zero_shot', 'cot'],
+            llm_loader=lambda name: Backend(),
+        ),
+    )
+    summary = json.loads((path / 'seed_0' / 'study_c_summary.json').read_text())
+    assert set(summary['llm']) == {'m1:zero_shot', 'm1:cot'}
+    assert summary['consistency']['m1'] is not None
+
+
+def test_train_noise_reference_caps_a_large_train_split_at_5000_rows(monkeypatch):
+    from firce.experiments import driver
+
+    seen = []
+
+    def fake_score_frame(runtime, frame, preset):
+        seen.append(frame)
+        return type('Scored', (), {'features': frame[FEATURES].to_numpy()})()
+
+    monkeypatch.setattr(driver, 'score_frame', fake_score_frame)
+    rng = np.random.default_rng(0)
+    train = pd.DataFrame(rng.random((6000, len(FEATURES))), columns=FEATURES).assign(provenance='supported')
+    first = driver._train_noise_reference(None, train, None, seed=3)
+    again = driver._train_noise_reference(None, train, None, seed=3)
+    assert first.shape == (driver.NOISE_REFERENCE_MAX_ROWS, len(FEATURES))
+    assert 'provenance' not in seen[0].columns
+    assert np.array_equal(first, again)
+    small = driver._train_noise_reference(None, train.iloc[:100], None, seed=3)
+    assert small.shape[0] == 100

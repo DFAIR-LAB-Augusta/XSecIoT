@@ -78,6 +78,29 @@ class ConformalEvaluatorFactory:
             raise ValueError(f'Unknown evaluator type: {evaluator_type}')
 
 
+def _normalize_p_values(raw: Any, default_cls: Any) -> tuple:
+    """
+    Reduce any supported ``predict_p_values`` return shape to a ``(classes, p_values)`` pair of 1-element arrays.
+
+    Supported shapes: structured dict with 'class'/'p_value', one-row DataFrame, 1-D array, scalar.
+    Shapes without a class (1-D array, scalar) are attributed to ``default_cls``.
+
+    Raises:
+        ValueError: If the shape is not supported.
+    """
+    if isinstance(raw, dict) and 'class' in raw and 'p_value' in raw:
+        cls, pval = raw['class'][0], raw['p_value'][0]
+    elif isinstance(raw, pd.DataFrame):
+        cls, pval = raw.iloc[0]['class'], raw.iloc[0]['p_value']
+    elif isinstance(raw, np.ndarray) and raw.ndim == 1:
+        cls, pval = default_cls, raw[0]
+    elif isinstance(raw, (float, int)):
+        cls, pval = default_cls, float(raw)
+    else:
+        raise ValueError(f'Unexpected p_values format: {type(raw)}')
+    return np.array([cls]), np.array([pval])
+
+
 class ConformalEvaluator:
     """
     Unified wrapper for conformal evaluation using various methods.
@@ -141,96 +164,25 @@ class ConformalEvaluator:
         """
         if self.thresholds is None:
             raise RuntimeError('Conformal evaluator must be calibrated before detection.')
-        logger.debug('Starting drift detection.')
-        t0 = time.perf_counter()
-        model_input_shape = X.shape
-        model_expected_shape = getattr(self.evaluator.model, 'n_features_in_', None)
-        if model_expected_shape is not None and model_input_shape[1] != model_expected_shape:
-            logger.debug(
-                f'Model expects {self.evaluator.model.n_features_in_} features, received {X.shape[1]} features.'
-            )
-        else:
-            logger.debug(
-                'Model input shape is valid: %s compared to expected %s', model_input_shape, model_expected_shape
-            )
+        expected = getattr(self.evaluator.model, 'n_features_in_', None)
+        if expected is not None and X.shape[1] != expected:
+            logger.debug('Model expects %s features, received %s features.', expected, X.shape[1])
+        classes, pvals = _normalize_p_values(self.evaluator.predict_p_values(X), next(iter(self.thresholds)))
+        cls, pval = classes[0], pvals[0]
+        if self.significance_controller:
+            self.significance_controller.update(classes, pvals)
+        thresh = self._threshold_for(cls)
+        drifted = pval < thresh
+        logger.debug('Drift check (class: %s): p-value=%.6f vs threshold=%.6f', cls, pval, thresh)
+        if drifted:
+            logger.info('Drift detected for class %s', cls)
+        return np.array([drifted])
 
-        p_values = self.evaluator.predict_p_values(X)
-
-        elapsed = time.perf_counter() - t0
-        logger.debug('Drift detection completed in %.4fs', elapsed)
-        logger.debug('Received p_values of type %s', type(p_values))
-
-        # Case 1: Structured dictionary
-        if isinstance(p_values, dict) and 'class' in p_values and 'p_value' in p_values:
-            logger.debug('Case 1: Detected structured p_values dictionary format.')
-            cls = p_values['class'][0]
-            pval = p_values['p_value'][0]
-
-            if self.significance_controller:
-                self.significance_controller.update(np.array([cls]), np.array([pval]))
-                thresh = self.significance_controller.get_thresholds().get(cls, self.thresholds.get(cls))
-            else:
-                thresh = self.thresholds.get(cls)
-
-            drifted = pval < thresh
-            logger.debug('Drift check (class: %s): p-value=%.6f vs threshold=%.6f', cls, pval, thresh)
-            if drifted:
-                logger.info('Drift detected for class %s', cls)
-            return np.array([drifted])
-
-        # Case 2: DataFrame with one row
-        if isinstance(p_values, pd.DataFrame):
-            logger.debug('Case 2: Detected structured p_values in DataFrame with one row format.')
-            cls = p_values.iloc[0]['class']
-            pval = p_values.iloc[0]['p_value']
-
-            if self.significance_controller:
-                self.significance_controller.update(np.array([cls]), np.array([pval]))
-                thresh = self.significance_controller.get_thresholds().get(cls, self.thresholds.get(cls))
-            else:
-                thresh = self.thresholds.get(cls)
-
-            drifted = pval < thresh
-            logger.debug('Drift check (class: %s): p-value=%.6f vs threshold=%.6f', cls, pval, thresh)
-            if drifted:
-                logger.info('Drift detected for class %s', cls)
-            return np.array([drifted])
-
-        # Case 3: 1D p-value array (binary only)
-        if isinstance(p_values, np.ndarray) and p_values.ndim == 1:
-            logger.debug('Case 3: Detected structured p_values in 1D p-value array (binary only) format.')
-            pval = p_values
-            if self.significance_controller:
-                pred_class = list(self.thresholds.keys())[0]  # fallback
-                self.significance_controller.update(np.array([pred_class]), np.array([pval]))
-                thresh = list(self.significance_controller.get_thresholds().values())[0]
-            else:
-                thresh = list(self.thresholds.values())[0]
-
-            drifted = pval < thresh
-            logger.debug('Drift check (binary): p-value=%.6f vs threshold=%.6f', pval, thresh)
-            if drifted:
-                logger.info('Drift detected (binary)')
-            return np.array([drifted])
-
-        # Case 4: Scalar p-value
-        if isinstance(p_values, (float, int)):
-            logger.debug('Case 4: Detected structured p_values in Scalar p-value format.')
-            pval = float(p_values)
-            if self.significance_controller:
-                pred_class = list(self.thresholds.keys())[0]  # fallback
-                self.significance_controller.update(np.array([pred_class]), np.array([pval]))
-                thresh = list(self.significance_controller.get_thresholds().values())[0]
-            else:
-                thresh = list(self.thresholds.values())[0]
-
-            drifted = pval < thresh
-            logger.debug('Drift check (scalar): p-value=%.6f vs threshold=%.6f', pval, thresh)
-            if drifted:
-                logger.info('Drift detected (scalar)')
-            return np.array([drifted])
-
-        raise ValueError(f'Unexpected p_values format: {type(p_values)}')
+    def _threshold_for(self, cls: Any) -> float:
+        """Return the live threshold for ``cls``: controller's when present, else the calibrated one."""
+        if self.significance_controller:
+            return self.significance_controller.get_thresholds().get(cls, self.thresholds.get(cls))
+        return self.thresholds.get(cls)
 
 
 if __name__ == '__main__':

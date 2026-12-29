@@ -4,9 +4,10 @@
 #   scripts/slurm/submit.sh [--seeds S...] [--runPrefix P] [--dry-run] PROFILE [PROFILE...]
 #   scripts/slurm/submit.sh [--seeds S...] [--gpu] [--dry-run] custom -- <firce.experiments args>
 #
-# Profiles: study-a, study-b, study-c, study-c-llm, d2-sweep, tau-sweep.
+# Profiles: study-a, study-b, study-c, study-c-llm, d2-sweep, tau-sweep, guarded-sweep.
 # Seed profiles become one job array (one task per seed) throttled to 3 concurrent tasks.
-# d2-sweep is one task per (source, seed); tau-sweep one per (tau_d, seed); see scripts/run_sim.sh.
+# d2-sweep is one task per (source, seed); tau-sweep one per (tau_d, seed);
+# guarded-sweep is d2-sweep with --guarded; see scripts/run_sim.sh.
 # Every job asks for the 7-day limit so nothing is cut off early.
 # Overrides: SLURM_PARTITION, SLURM_CPUS, SLURM_MEM, SLURM_TIME.
 set -euo pipefail
@@ -26,7 +27,7 @@ usage() {
   cat >&2 <<USAGE
 usage: submit.sh [--seeds S...] [--runPrefix P] [--dry-run] PROFILE [PROFILE...]
        submit.sh [--seeds S...] [--gpu] [--dry-run] custom -- <firce.experiments args>
-profiles: study-a study-b study-c study-c-llm d2-sweep tau-sweep custom
+profiles: study-a study-b study-c study-c-llm d2-sweep tau-sweep guarded-sweep custom
 USAGE
 }
 
@@ -58,7 +59,7 @@ done
 ((${#PROFILES[@]})) || { usage; exit 2; }
 for p in "${PROFILES[@]}"; do
   case "$p" in
-    study-a|study-b|study-c|study-c-llm|d2-sweep|tau-sweep|custom) ;;
+    study-a|study-b|study-c|study-c-llm|d2-sweep|tau-sweep|guarded-sweep|custom) ;;
     *) echo "unknown profile: $p" >&2; usage; exit 2 ;;
   esac
 done
@@ -79,7 +80,7 @@ submit() {
   [[ -n "$array" ]] && cmd+=("--array=$array")
   local prefix="${RUN_PREFIX:-$profile-$STAMP}"
   # job.sbatch prepends the profile to sweep workdirs, so their default prefix is the bare stamp.
-  case "$profile" in d2-sweep|tau-sweep) prefix="${RUN_PREFIX:-$STAMP}" ;; esac
+  case "$profile" in d2-sweep|tau-sweep|guarded-sweep) prefix="${RUN_PREFIX:-$STAMP}" ;; esac
   cmd+=("$JOB" "$profile" "$prefix" "$CSV" -- "$@")
   if ((DRY)); then
     printf '%q ' "${cmd[@]}"; printf '\n'
@@ -104,6 +105,7 @@ for profile in "${PROFILES[@]}"; do
       ;;
     d2-sweep) submit "$profile" "$LIMIT" 1 "$(array_for "${#D2_SOURCES[@]}")" ;;
     tau-sweep) submit "$profile" "$LIMIT" 1 "$(array_for "${#TAU_DRIFT[@]}")" ;;
+    guarded-sweep) submit "$profile" "$LIMIT" 1 "$(array_for "${#D2_SOURCES[@]}")" ;;
     custom)
       ((${#CUSTOM_ARGS[@]})) || { echo "custom needs '-- <firce.experiments args>'" >&2; usage; exit 2; }
       submit "$profile" "$LIMIT" "$GPU" "$ARRAY" "${CUSTOM_ARGS[@]}"

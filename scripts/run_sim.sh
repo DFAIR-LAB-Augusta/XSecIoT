@@ -2,8 +2,10 @@
 # Direction 2 protocol: 3 sources x 5 seeds x 5 CE types x 5 runs = 375 firce runs.
 # With no arguments it runs all of them serially. On Slurm, scripts/slurm/submit.sh d2-sweep and
 # tau-sweep run one slice per array task:
-#   run_sim.sh [--source dfair|unsw|cic] [--seed N] [--tau TAU_D] [--workdir DIR]
+#   run_sim.sh [--source dfair|unsw|cic] [--seed N] [--tau TAU_D] [--workdir DIR] [--guarded]
 # --tau runs the primary ICE config once (run 0) with --driftThreshold TAU_D.
+# --guarded appends --guarded to every firce call (guarded retrain swap, scripts/slurm guarded-sweep)
+# and drops the none CE type (no retrain, so nothing to guard): 300 runs for the full grid.
 # --workdir is the directory firce runs from (relative to the repo root), so concurrent tasks do
 # not share its cwd-relative state (ce_log.csv.gz, binary_models/, logging/).
 
@@ -50,6 +52,7 @@ CADE_DEVICE="/GPU:0"
 SOURCES=(dfair unsw cic)
 TAU=""
 WORKDIR=""
+GUARDED=0
 
 while (($#)); do
   case "$1" in
@@ -63,9 +66,15 @@ while (($#)); do
     --seed) [[ "${2:-}" =~ ^[0-9]+$ ]] || { err "--seed needs an integer"; exit 2; }; SEEDS=("$2"); shift 2 ;;
     --tau) TAU="${2:?--tau needs a value}"; CE_TYPES=("ice"); RUNS=(0); shift 2 ;;
     --workdir) WORKDIR="${2:?--workdir needs a value}"; shift 2 ;;
+    --guarded) GUARDED=1; shift ;;
     *) err "unknown argument: $1"; exit 2 ;;
   esac
 done
+
+# A guarded none run never retrains, so it would duplicate the d2-sweep none run.
+if ((GUARDED)); then
+  mapfile -t CE_TYPES < <(printf '%s\n' "${CE_TYPES[@]}" | grep -vx none)
+fi
 
 SUCCEEDED=()
 
@@ -140,6 +149,7 @@ run_source() {
     cic) label="CIC"; data="$DATA/CIC_UNSW/NF-CICIDS2018-v3.csv"; extra=(--unsw) ;;
   esac
   [[ -n "$TAU" ]] && extra+=(--driftThreshold "$TAU")
+  ((GUARDED)) && extra+=(--guarded)
   run_one "$label AC model=$model ce=$ce" \
       firce_run \
       "$data" \

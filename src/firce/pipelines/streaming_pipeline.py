@@ -15,9 +15,10 @@ import time
 from typing import TYPE_CHECKING
 
 from firce.runtime.bootstrap import SimulationRuntime, initialize_simulation_runtime
+from firce.runtime.guarded import report_guarded_decisions
 from firce.runtime.inference import process_chunk
 from firce.utils.listener import StreamingBatchServer
-from firce.utils.plotter import plot_results
+from firce.utils.plotter import _build_plot_path, plot_results
 
 if TYPE_CHECKING:
     from firce.utils.config import SimulationConfig
@@ -57,6 +58,8 @@ def run_streaming_pipeline(config: SimulationConfig) -> None:
     finally:
         server.stop()
         plot_results(config, overall, runtime.perf_stats)
+        if config.guarded:
+            report_guarded_decisions(runtime.guarded_log, _build_plot_path(config, 'guarded_decisions.json'))
 
 
 def _run_live_loop(

@@ -2,8 +2,8 @@ import argparse
 
 from pathlib import Path
 
-from firce.novelty.decision_rules import NOVELTY_RULES
 from firce.utils.config import CEType, ModelType, ModelVariant, MonitorType
+from firce.utils.names import NOVELTY_RULES
 
 
 def _drift_threshold(value: str) -> float:
@@ -14,9 +14,20 @@ def _drift_threshold(value: str) -> float:
     return parsed
 
 
-def parse_sim_args() -> argparse.Namespace:
+def _guarded_holdout(value: str) -> float:
+    """Parse --guardedHoldout and require it to lie in (0, 1)."""
+    parsed = float(value)
+    if not (0.0 < parsed < 1.0):
+        raise argparse.ArgumentTypeError(f'must be in (0, 1), got {value}')
+    return parsed
+
+
+def parse_sim_args(argv: list[str] | None = None) -> argparse.Namespace:
     """
     Parse command-line arguments for CE simulation. Includes flags to enable PCA, file logging, and debug mode.
+
+    Args:
+        argv: Arguments to parse; None reads ``sys.argv``.
 
     Returns:
         argparse.Namespace: Parsed CLI arguments including paths, model/CE config, and flags.
@@ -25,11 +36,11 @@ def parse_sim_args() -> argparse.Namespace:
     p.add_argument('aggregated_file', type=Path)
     p.add_argument('flows_file', type=Path)
     p.add_argument('--log', type=Path, default=Path('ce_log.csv.gz'))
-    p.add_argument('--chunk_size', type=int, default=1000)
-    p.add_argument('--max_rows', type=int, default=10000)
+    p.add_argument('--chunk_size', '--chunkSize', type=int, default=1000)
+    p.add_argument('--max_rows', '--maxRows', type=int, default=10000)
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--runNum', type=int, default=0)
-    p.add_argument('--use-pca', action='store_true', help='Enable PCA during CE simulation')
+    p.add_argument('--use-pca', '--usePCA', action='store_true', help='Enable PCA during CE simulation')
     p.add_argument('--log2File', action='store_true', help='Enable logging output to file')
     p.add_argument('--modelVariant', type=ModelVariant, choices=list(ModelVariant), default='knn')
     p.add_argument('--modelType', type=ModelType, choices=list(ModelType), default='binary')
@@ -166,6 +177,24 @@ def parse_sim_args() -> argparse.Namespace:
         help='CE chunk drift threshold tau_d in [0, 1): a chunk drifts when its flagged-row fraction exceeds it '
         '(default 0.0 = any flagged row)',
     )
+    p.add_argument(
+        '--guarded',
+        action='store_true',
+        help='Guarded maintenance: score each retrained candidate against the incumbent on a held-out tail of the '
+        'retrain buffer, then promote or defer it, and roll back a promotion that regresses on the next slice',
+    )
+    p.add_argument(
+        '--guardedHoldout',
+        type=_guarded_holdout,
+        default=0.2,
+        help='Newest fraction of the retrain buffer held out to score candidate and incumbent, in (0, 1) (default 0.2)',
+    )
+    p.add_argument(
+        '--guardedDelta',
+        type=float,
+        default=0.0,
+        help='Macro-F1 margin the candidate must reach over the incumbent to be promoted (default 0.0)',
+    )
     p.add_argument('--novelty', action='store_true', help='Enable novelty detection')
     p.add_argument('--noveltyTau', type=float, default=0.6, help='Novelty tau threshold in [0, 1]')
     p.add_argument('--noveltyAlpha', type=float, default=0.3, help='Novelty alpha in [0, 1]')
@@ -196,7 +225,7 @@ def parse_sim_args() -> argparse.Namespace:
         default=None,
         help='Optional LLM backend type for novelty reporting',
     )
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
 if __name__ == '__main__':

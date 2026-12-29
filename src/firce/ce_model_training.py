@@ -42,10 +42,12 @@ from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 from torch.utils.data import DataLoader, Subset, TensorDataset
 
-from firce.classes import derive_mc_label
+from firce.artifacts import label_encoder_name, model_name, pca_name, scaler_name
+from firce.classes import BINARY_LABEL_MAP, derive_mc_label
+from firce.columns import GT_LABEL_COL
 from firce.models.feedforward_binary import FeedForwardBinary
 from firce.models.feedforward_multiclass import FeedForwardMulticlass
-from firce.utils.config import ModelVariant, SimulationConfig
+from firce.utils.config import ModelType, ModelVariant, SimulationConfig
 from firce.utils.perf_stats import PerformanceStats
 from fire.preprocessing import clean_data
 
@@ -64,6 +66,7 @@ CE_DROP_COLS: List[str] = [
     'protocol',
     'timestamp',
     'Label',
+    GT_LABEL_COL,
 ]
 FINAL_LOG_COLUMNS: List[str] = [
     'src_ip',
@@ -195,7 +198,7 @@ class SupportsPredict(Protocol):
         raise NotImplementedError
 
 
-def _unsw_clean(df: pd.DataFrame) -> pd.DataFrame:
+def unsw_clean(df: pd.DataFrame) -> pd.DataFrame:
     logging.debug('Removing UNSW-specific columns from the dataset')
     return df.drop(columns=UNSW_DROP_COLS, errors='ignore')
 
@@ -263,7 +266,7 @@ def train_ce_binary(
                 )
         else:
             logger.debug("'BinLabel' already present; skipping mapping from 'Label'.")
-        df = _unsw_clean(df)
+        df = unsw_clean(df)
         extra_features = set(df.columns) - set(FINAL_LOG_COLUMNS)
         logger.debug(f'UNSW features extra ontop of mandatory: {extra_features}')
         if len(extra_features) > 0:
@@ -293,23 +296,7 @@ def train_ce_binary(
     y_series = df[label_col]
 
     if pd.api.types.is_string_dtype(y_series):
-        label_map = {
-            'BENIGN': 0,
-            'Benign': 0,
-            'benign': 0,
-            'NORMAL': 0,
-            'Normal': 0,
-            'normal': 0,
-            '0': 0,
-            'ATTACK': 1,
-            'Attack': 1,
-            'attack': 1,
-            'MALICIOUS': 1,
-            'Malicious': 1,
-            'malicious': 1,
-            '1': 1,
-        }
-        y_series = y_series.map(label_map)
+        y_series = y_series.map(BINARY_LABEL_MAP)
 
     y_series = pd.to_numeric(y_series, errors='coerce')
 
@@ -334,12 +321,12 @@ def train_ce_binary(
 
     scaler = StandardScaler().fit(X)
     Xs = scaler.transform(X)
-    joblib.dump(scaler, outdir / 'scaler_binary.pkl')
+    joblib.dump(scaler, outdir / scaler_name(ModelType.BINARY))
 
     if config.use_pca:
         pca = PCA(n_components=0.95).fit(Xs)
         Xf = pca.transform(Xs)
-        joblib.dump(pca, outdir / 'pca_binary.pkl')
+        joblib.dump(pca, outdir / pca_name(ModelType.BINARY))
     else:
         Xf = Xs
 
@@ -518,10 +505,10 @@ def train_ce_binary(
                 'dropout': 0.3,
                 'random_state': config.seed,
             },
-            outdir / 'feedforward_model_binary.pt',
+            outdir / model_name(ModelType.BINARY, config.model_variant),
         )
     else:
-        joblib.dump(model, outdir / f'{config.model_variant.value}_model_binary.pkl')
+        joblib.dump(model, outdir / model_name(ModelType.BINARY, config.model_variant))
 
     logging.info(f"[ce_models] Trained '{config.model_variant.value}' binary CE model and wrote artifacts to {outdir}/")
     return outdir
@@ -594,7 +581,7 @@ def train_ce_multiclass(
                 )
             logger.info("Using UNSW dataset format: mapping 'Attack' to multiclass 'MC_Label'")
             df['MC_Label'] = df['Attack']
-        df = _unsw_clean(df)
+        df = unsw_clean(df)
     elif 'MC_Label' not in df.columns:
         raise ValueError(
             f"Dataset must contain an 'MC_Label' column for multiclass training. Columns found: {df.columns.tolist()}"
@@ -626,13 +613,13 @@ def train_ce_multiclass(
 
     scaler = StandardScaler().fit(X)
     Xs = scaler.transform(X)
-    joblib.dump(scaler, outdir / 'scaler_multi.pkl')
-    joblib.dump(label_encoder, outdir / 'label_encoder_multi.pkl')
+    joblib.dump(scaler, outdir / scaler_name(ModelType.MULTI))
+    joblib.dump(label_encoder, outdir / label_encoder_name())
 
     if use_pca:
         pca = PCA(n_components=0.95).fit(Xs)
         Xf = pca.transform(Xs)
-        joblib.dump(pca, outdir / 'pca_multi.pkl')
+        joblib.dump(pca, outdir / pca_name(ModelType.MULTI))
     else:
         Xf = Xs
 
@@ -752,10 +739,10 @@ def train_ce_multiclass(
                 'dropout': 0.3,
                 'random_state': config.seed,
             },
-            outdir / 'feedforward_model_multi.pt',
+            outdir / model_name(ModelType.MULTI, variant),
         )
     else:
-        joblib.dump(model, outdir / f'{variant.value}_model_multi.pkl')
+        joblib.dump(model, outdir / model_name(ModelType.MULTI, variant))
 
     logging.info(f"[ce_models] Trained '{variant.value}' multiclass CE model and wrote artifacts to {outdir}/")
     return outdir

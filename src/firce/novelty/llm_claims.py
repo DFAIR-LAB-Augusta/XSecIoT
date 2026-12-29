@@ -14,6 +14,8 @@ IP or payload data.
 
 import json
 import logging
+import sys
+import time
 
 from typing import Any, Literal, Optional
 
@@ -164,7 +166,7 @@ def _first_json_object(text: str) -> Optional[str]:
     return None
 
 
-def generate_claim_report(
+def _generate_claim_report(
     backend: LocalLLMBackend,
     xai_result: dict,
     novelty_context: dict,
@@ -228,4 +230,51 @@ def generate_claim_report(
         key: parsed.get(key) for key in ('summary', 'suggested_label', 'nearest_class', 'novelty_call', 'reasoning')
     })
     result.update(raw_output=render_claim_report(parsed), parsed=True, path=path)
+    return result
+
+
+def _gpu_peak_bytes() -> Optional[int]:
+    """Peak CUDA memory allocated since the last reset, or None when torch is not loaded or CUDA is absent."""
+    torch = sys.modules.get('torch')
+    if torch is None or not torch.cuda.is_available():
+        return None
+    return int(torch.cuda.max_memory_allocated())
+
+
+def _token_count(tokenizer: Any, text: str) -> Optional[int]:
+    encode = getattr(tokenizer, 'encode', None)
+    if encode is None:
+        return None
+    return len(encode(text, add_special_tokens=False))
+
+
+def generate_claim_report(
+    backend: LocalLLMBackend,
+    xai_result: dict,
+    novelty_context: dict,
+    known_classes: list[str],
+    strategy: str = 'zero_shot',
+    max_new_tokens: int = 256,
+) -> dict:
+    """
+    Generate one claim report (see `_generate_claim_report`) and record its resource cost under `cost`.
+
+    `cost` holds time_s (wall time), prompt_tokens and generated_tokens (None when the backend has no tokenizer;
+    the prompt is counted without the chat template) and gpu_peak_bytes (None when torch is not loaded or CUDA is
+    absent).
+    """
+    torch = sys.modules.get('torch')
+    if torch is not None and torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats()
+    start = time.perf_counter()
+    result = _generate_claim_report(backend, xai_result, novelty_context, known_classes, strategy, max_new_tokens)
+    elapsed = time.perf_counter() - start
+    tokenizer = getattr(backend, 'tokenizer', None)
+    prompt = build_claim_prompt(xai_result, novelty_context, known_classes, strategy)
+    result['cost'] = {
+        'time_s': elapsed,
+        'prompt_tokens': _token_count(tokenizer, prompt),
+        'generated_tokens': _token_count(tokenizer, result['generated']),
+        'gpu_peak_bytes': _gpu_peak_bytes(),
+    }
     return result

@@ -1,7 +1,8 @@
+from firce.columns import GT_LABEL_COL as GT_LABEL_COL
 from firce.utils.config import ModelType
 
 
-def _label_column(model_type: ModelType) -> str:
+def label_column(model_type: ModelType) -> str:
     """Return the label column name for the given model type."""
     return 'BinLabel' if model_type == ModelType.BINARY else 'MC_Label'
 
@@ -18,7 +19,16 @@ DROP_COLS: list[str] = [
     'time_diff_seconds',
     'Attack',
 ]
-CE_EXTRA_DROP: list[str] = ['device_id', 'session_id', 'src_port', 'dst_port', 'protocol', 'timestamp', 'BinLabel']
+CE_EXTRA_DROP: list[str] = [
+    'device_id',
+    'session_id',
+    'src_port',
+    'dst_port',
+    'protocol',
+    'timestamp',
+    'BinLabel',
+    GT_LABEL_COL,
+]
 FULL_DROP_COLS: list[str] = DROP_COLS + CE_EXTRA_DROP
 FINAL_LOG_COLUMNS: list[str] = [
     'src_ip',
@@ -352,4 +362,4 @@ ROLLING_COLS = [
 
 def get_unsw_rolling_columns(model_type: ModelType) -> list[str]:
     """Return the UNSW rolling-log schema for the given model type."""
-    return ROLLING_COLS[:-1] + [_label_column(model_type)]
+    return ROLLING_COLS[:-1] + [label_column(model_type)]
